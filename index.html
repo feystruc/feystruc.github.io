@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>FEYStruc · Análisis estructural 2D</title>
+<meta name="description" content="Dibuja vigas, pórticos y armaduras y obtén reacciones, diagramas N, V, M y la deformada.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M6 24h20M6 24l6-13h8l6 13M12 11l4 13 4-13' stroke='white' stroke-width='2.2' fill='none' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/styles.css?v=0.22.4">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" class="logo-bg"/><path d="M6 24h20M6 24l6-13h8l6 13M12 11l4 13 4-13" class="logo-fg"/></svg>
+    <div><b>FEYStruc</b><small>análisis estructural 2D</small></div>
+  </div>
+  <div class="seg mode-seg" id="modeSeg" role="tablist" aria-label="Modo">
+    <button data-mode="est" class="on">Estructuras</button>
+    <button data-mode="suelos">Suelos</button>
+    <button data-mode="obras">Obras</button>
+    <button data-mode="vias">Vías</button>
+    <button data-mode="hidro">Hidrología</button>
+  </div>
+  <span class="chip struct-only" id="statusChip">Sin estructura</span>
+  <span class="spacer"></span>
+  <div class="tgroup soil-only">
+    <button class="tbtn" id="soilNew" title="Borrar los datos del tema actual">Nuevo</button>
+    <div class="menu"><button class="tbtn" id="soilExBtn">Ejemplos ▾</button><div class="menu-pop" id="soilExMenu"></div></div>
+  </div>
+  <div class="tgroup soil-only">
+    <button class="tbtn icon" id="soilUndo" title="Deshacer (Ctrl+Z)" aria-label="Deshacer">↶</button>
+    <button class="tbtn icon" id="soilRedo" title="Rehacer (Ctrl+Y)" aria-label="Rehacer">↷</button>
+  </div>
+  <div class="tgroup struct-only">
+    <button class="tbtn" id="btnNew" title="Lienzo en blanco">Nuevo</button>
+    <div class="menu"><button class="tbtn" id="btnExamples">Ejemplos ▾</button><div class="menu-pop" id="examplesMenu"></div></div>
+    <button class="tbtn" id="btnOpen" title="Abrir un archivo .json">Abrir</button>
+    <button class="tbtn" id="btnSave" title="Guardar como archivo .json">Guardar</button>
+    <input type="file" id="fileInput" accept=".json,application/json" hidden>
+  </div>
+  <div class="tgroup struct-only">
+    <button class="tbtn icon" id="btnUndo" title="Deshacer (Ctrl+Z)" aria-label="Deshacer">↶</button>
+    <button class="tbtn icon" id="btnRedo" title="Rehacer (Ctrl+Y)" aria-label="Rehacer">↷</button>
+  </div>
+  <select id="unitSelect" class="tsel" title="Sistema de unidades">
+    <option value="SI">SI · kN, m</option>
+    <option value="US">Inglés · k, ft</option>
+  </select>
+  <button class="tbtn" id="btnUnits" title="Editar las unidades de cada magnitud (p. ej. E en MPa, longitudes en cm)">Unidades</button>
+  <button class="tbtn icon" id="btnTheme" title="Tema claro / oscuro" aria-label="Cambiar tema">◐</button>
+  <button class="tbtn only-mobile" id="btnPanel">Panel</button>
+</header>
+
+<div class="app">
+  <nav class="toolbar" id="toolbar" aria-label="Herramientas"></nav>
+
+  <main class="stage">
+    <svg id="canvas" role="application" aria-label="Lienzo de dibujo"></svg>
+    <div class="subtools" id="subtools" hidden></div>
+    <div class="hint" id="hint"></div>
+    <div class="coords" id="coords">x = 0 · y = 0</div>
+    <div class="tooltip" id="tooltip" hidden></div>
+    <div class="viewbar">
+      <div class="seg" id="diagSeg" role="tablist" aria-label="Vista">
+        <button data-d="none" class="on" title="Estructura (1)">Estructura</button>
+        <button data-d="def" title="Deformada (2)">Deformada</button>
+        <button data-d="N" title="Fuerza axial (3)">N</button>
+        <button data-d="V" title="Cortante (4)">V</button>
+        <button data-d="M" title="Momento flector (5)">M</button>
+      </div>
+      <label class="check sm"><input type="checkbox" id="chkReact" checked> Reacciones</label>
+      <label class="check sm" id="tensWrap" hidden><input type="checkbox" id="chkTension"> M del lado de tracción</label>
+      <label class="range sm" id="scaleWrap" hidden>Escala <input type="range" id="rngScale" min="-3" max="3" step="0.05" value="0"></label>
+      <span class="vb-info" id="vbInfo"></span>
+      <div class="zoom">
+        <button id="zOut" title="Alejar" aria-label="Alejar">−</button>
+        <button id="zFit" title="Ajustar vista (F)">Ajustar</button>
+        <button id="zIn" title="Acercar" aria-label="Acercar">+</button>
+      </div>
+    </div>
+    <div class="animbar" id="animBar" hidden>
+      <button class="tbtn icon" id="animPlay" title="Reproducir la deformación" aria-label="Reproducir la deformación">▶</button>
+      <label class="range sm anim-range">Avance <input type="range" id="animT" min="0" max="100" step="1" value="100" aria-label="Avance de la deformación"><span class="anim-pct" id="animPct">100 %</span></label>
+      <label class="range sm">Color <select class="tsel sm" id="animColor" title="Colorear la deformada según">
+        <option value="M">Momento M</option><option value="N">Axial N</option><option value="none">Sin color</option></select></label>
+      <label class="check sm"><input type="checkbox" id="animMarks" checked> Giros y desplazamientos</label>
+      <button class="tbtn" id="btn3d" title="Ver la estructura deformada en 3D">Vista 3D</button>
+    </div>
+    <div class="view3d" id="view3d" hidden>
+      <canvas id="c3d" aria-label="Vista 3D de la estructura deformada"></canvas>
+      <div class="v3-tools">
+        <button class="tbtn" id="v3Reset" title="Vista inicial (doble clic)">Vista inicial</button>
+        <button class="tbtn" id="v3Front" title="Mirar de frente, como en el plano">De frente</button>
+        <button class="tbtn" id="v3Full" title="Ver la vista 3D en toda la pantalla (Esc para salir)">⛶ Pantalla completa</button>
+        <label class="range sm v3-dg">Diagrama <select class="tsel sm" id="v3Diag" title="Diagrama dibujado sobre las barras">
+          <option value="none">Ninguno</option><option value="N">N</option><option value="V">V</option><option value="M">M</option></select></label>
+        <button class="tbtn" id="v3Close" title="Volver a la vista plana">Cerrar 3D</button>
+      </div>
+      <div class="v3-help">Arrastra para girar · Mayús + arrastrar (o clic derecho) para mover · rueda para acercar</div>
+      <div class="v3-msg" id="v3Msg" hidden></div>
+    </div>
+  </main>
+
+  <aside class="panel" id="panel">
+    <div class="tabs" role="tablist">
+      <button data-tab="props" class="on">Estructura</button>
+      <button data-tab="results">Resultados</button>
+      <button data-tab="method">Método</button>
+      <button class="panel-close only-mobile" id="panelClose" aria-label="Cerrar panel">✕</button>
+    </div>
+    <div class="tab-body" id="tab-props"></div>
+    <div class="tab-body" id="tab-results" hidden></div>
+    <div class="tab-body" id="tab-method" hidden></div>
+  </aside>
+</div>
+
+<div class="app soil-app" id="soilApp">
+  <nav class="soil-topics" id="soilTopics" aria-label="Temas de suelos"></nav>
+  <main class="stage soil-stage" id="soilStage"></main>
+  <aside class="panel soil-panel" id="soilPanel">
+    <div class="tabs"><button class="on">Datos y resultados</button><button class="panel-close only-mobile" id="soilPanelClose" aria-label="Cerrar panel">✕</button></div>
+    <div class="tab-body" id="soilPanelBody"></div>
+  </aside>
+</div>
+
+<div class="modal" id="modal" hidden><div class="modal-card" id="modalCard" role="dialog" aria-modal="true"></div></div>
+<div class="toast" id="toast" hidden></div>
+<div class="report" id="report" hidden></div>
+
+<script src="js/units.js?v=0.22.4"></script>
+<script src="js/model.js?v=0.22.4"></script>
+<script src="js/stiff.js?v=0.22.4"></script>
+<script src="js/solver.js?v=0.22.4"></script>
+<script src="js/classify.js?v=0.22.4"></script>
+<script src="js/examples.js?v=0.22.4"></script>
+<script src="js/render.js?v=0.22.4"></script>
+<script src="js/editor.js?v=0.22.4"></script>
+<script src="js/steps/fmt.js?v=0.22.4"></script>
+<script src="js/steps/equilibrium.js?v=0.22.4"></script>
+<script src="js/steps/joints.js?v=0.22.4"></script>
+<script src="js/steps/sections.js?v=0.22.4"></script>
+<script src="js/steps/stiffness.js?v=0.22.4"></script>
+<script src="js/steps/areas.js?v=0.22.4"></script>
+<script src="js/steps/trussSections.js?v=0.22.4"></script>
+<script src="js/steps/deflection.js?v=0.22.4"></script>
+<script src="js/steps/energy.js?v=0.22.4"></script>
+<script src="js/steps/forces.js?v=0.22.4"></script>
+<script src="js/steps/displacement.js?v=0.22.4"></script>
+<script src="js/report.js?v=0.22.4"></script>
+<script src="js/panels.js?v=0.22.4"></script>
+<script src="js/main.js?v=0.22.4"></script>
+<script src="js/anim.js?v=0.22.4"></script>
+<script src="js/view3d.js?v=0.22.4"></script>
+<script src="js/unitsUI.js?v=0.22.4"></script>
+<script src="js/soil/core.js?v=0.22.4"></script>
+<script src="js/soil/draw.js?v=0.22.4"></script>
+<script src="js/soil/steps/stress.js?v=0.22.4"></script>
+<script src="js/soil/shear.js?v=0.22.4"></script>
+<script src="js/soil/increment.js?v=0.22.4"></script>
+<script src="js/soil/footing.js?v=0.22.4"></script>
+<script src="js/soil/footingSettle.js?v=0.22.4"></script>
+<script src="js/soil/settlement.js?v=0.22.4"></script>
+<script src="js/soil/frameFooting.js?v=0.22.4"></script>
+<script src="js/soil/frameFooting3d.js?v=0.22.4"></script>
+<script src="js/obras/manoobra.js?v=0.22.4"></script>
+<script src="js/obras/rentabilidad.js?v=0.22.4"></script>
+<script src="js/obras/presupuesto.js?v=0.22.4"></script>
+<script src="js/obras/apu.js?v=0.22.4"></script>
+<script src="js/obras/programacion.js?v=0.22.4"></script>
+<script src="js/vias/core.js?v=0.22.4"></script>
+<script src="js/vias/rutas.js?v=0.22.4"></script>
+<script src="js/vias/planta.js?v=0.22.4"></script>
+<script src="js/vias/informe.js?v=0.22.4"></script>
+<script src="js/vias/curvas.js?v=0.22.4"></script>
+<script src="js/vias/peralte.js?v=0.22.4"></script>
+<script src="js/hidro/core.js?v=0.22.4"></script>
+<script src="js/hidro/geo.js?v=0.22.4"></script>
+<script src="js/hidro/dem.js?v=0.22.4"></script>
+<script src="js/hidro/cuenca.js?v=0.22.4"></script>
+<script src="js/hidro/precip.js?v=0.22.4"></script>
+<script src="js/hidro/hieto.js?v=0.22.4"></script>
+<script src="js/hidro/infil.js?v=0.22.4"></script>
+<script src="js/hidro/abst.js?v=0.22.4"></script>
+<script src="js/hidro/hu.js?v=0.22.4"></script>
+<script src="js/hidro/racional.js?v=0.22.4"></script>
+<script src="js/soil/ui.js?v=0.22.4"></script>
+</body>
+</html>
