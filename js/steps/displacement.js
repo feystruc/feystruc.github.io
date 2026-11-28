@@ -389,6 +389,19 @@
     return F.join(t);
   }
 
+  /** Δ/L de la barra en la forma de clase (M = MEP + K(2θ + θ + 3Δ/L)): Δ/L = −ψ. */
+  function dlTxt(c, e) {
+    const t = [];
+    e.psi.forEach((p, k) => {
+      if (Math.abs(p) < 1e-12) return;
+      const inv = 1 / Math.abs(p), nm = c.names[c.nR + k];
+      const nice = Math.abs(inv - Math.round(inv * 1000) / 1000) < 1e-9;
+      t.push({ sign: -Math.sign(p), txt: nice ? `${nm}/${U.trim(inv, 3)}` : `${U.trim(Math.abs(p), 4)}${nm}` });
+    });
+    return F.join(t);
+  }
+  const dlName = (c, e) => `Δ<sub>${c.lab(e.S)}${c.lab(e.E)}</sub>/L`;
+
   /** Figura con un desplazamiento unitario (o deformada combinada) a partir de los valores de las incógnitas. */
   function modeRes(c, vec, chord) {
     const members = [];
@@ -503,7 +516,7 @@
   function chordHtml(c) {
     if (!c.nT) return '';
     let h = '<p>Con las barras axialmente rígidas, cada ladeo mueve los nudos sin cambiar la longitud de las barras. La rotación de cuerda de cada barra es ψ = (desplazamiento perpendicular relativo de sus extremos)/L, positiva antihoraria:</p>';
-    h += '<table class="rtbl"><thead><tr><th>Barra</th><th>ψ</th></tr></thead><tbody>' + c.elements.map(e => `<tr><td>${e.name}</td><td>${psiTxt(c, e)}</td></tr>`).join('') + '</tbody></table>';
+    h += '<table class="rtbl"><thead><tr><th>Barra</th><th>ψ</th><th>Δ/L = −ψ</th></tr></thead><tbody>' + c.elements.map(e => `<tr><td>${e.name}</td><td>${psiTxt(c, e) || '0'}</td><td>${dlTxt(c, e) || '0'}</td></tr>`).join('') + '</tbody></table><p class="rnote">En las ecuaciones de pendiente-deflexión se usa Δ/L, como en clase: M<sub>ij</sub> = MEP<sub>ij</sub> + K(2θ<sub>i</sub> + θ<sub>j</sub> + 3Δ/L).</p>';
     c.swayInfo.forEach((s, t) => {
       const v = unit(c, c.nR + t);
       h += `<figure class="rfig">${snapMode(c, v, true, dofNotes(c, v, c.nR + t), { loads: false })}<figcaption>Configuración con ${c.names[c.nR + t]} = 1 y giros nulos: las cuerdas de las barras giran ψ.</figcaption></figure>`;
@@ -755,25 +768,32 @@
     const Kn = kName(c, e), mep = (a, b) => `MEP<sub>${c.lab(a)}${c.lab(b)}</sub>`;
     const val = id => (has(id) ? th(id) : '0');
     let gen, sub;
+    // forma de clase: M_ij = MEP_ij + K(2θ_i + θ_j + 3Δ/L), M_ji = MEP_ji + K(θ_i + 2θ_j + 3Δ/L), con i = primer nudo de la barra
+    const I = e.S, J = e.E, coef = id => (id === near ? '2' : '');
+    const thv = id => (has(id) ? th(id) : '0');
+    const termG = id => `${coef(id)}θ<sub>${c.lab(id)}</sub>`;
+    const termS = id => (id === near ? `2${has(id) ? th(id) : '(0)'}` : thv(id));
     if (e.kind === 'rr') {
-      gen = `${Kn}(2θ<sub>${N}</sub> + θ<sub>${Fr}</sub>${showPsi ? ` ${F.MINUS} 3ψ<sub>${c.lab(e.S)}${c.lab(e.E)}</sub>` : ''}) + ${mep(near, far)}`;
-      sub = `${kTxt(c, e)}(2${has(near) ? th(near) : '(0)'} + ${val(far)}${hasPsi ? ` ${F.MINUS} 3(${psiTxt(c, e)})` : ''}) + ${F.paren(n3(e.FEM[k]), e.FEM[k])}`;
+      gen = `${mep(near, far)} + ${Kn}(${termG(I)} + ${termG(J)}${showPsi ? ` + 3${dlName(c, e)}` : ''})`;
+      sub = `${F.paren(n3(e.FEM[k]), e.FEM[k])} + ${kTxt(c, e)}(${termS(I)} + ${termS(J)}${hasPsi ? ` + 3(${dlTxt(c, e)})` : ''})`;
     } else if ((e.kind === 'rh' && k === 0) || (e.kind === 'hr' && k === 1)) {
-      gen = `1.5${Kn}(θ<sub>${N}</sub>${showPsi ? ` ${F.MINUS} ψ<sub>${c.lab(e.S)}${c.lab(e.E)}</sub>` : ''}) + ${mep(near, far)} ${F.MINUS} ${mep(far, near)}/2`;
-      sub = `1.5(${kTxt(c, e)})(${val(near)}${hasPsi ? ` ${F.MINUS} (${psiTxt(c, e)})` : ''}) + ${F.paren(n3(e.FEM[k]), e.FEM[k])} ${F.MINUS} ${F.paren(n3(e.FEM[1 - k]), e.FEM[1 - k])}/2`;
+      gen = `${mep(near, far)} ${F.MINUS} ${mep(far, near)}/2 + 1.5${Kn}(θ<sub>${N}</sub>${showPsi ? ` + ${dlName(c, e)}` : ''})`;
+      sub = `${F.paren(n3(e.FEM[k]), e.FEM[k])} ${F.MINUS} ${F.paren(n3(e.FEM[1 - k]), e.FEM[1 - k])}/2 + 1.5(${kTxt(c, e)})(${val(near)}${hasPsi ? ` + (${dlTxt(c, e)})` : ''})`;
     } else {
       return F.eqLine(`${endName(c, e, k)} =`, `0 <small>(extremo articulado ${N})</small>`, '');
     }
     return F.eqLine(`${endName(c, e, k)} =`, gen, '') + F.eqLine('=', sub, '') + F.eqLine('=', pdLin(c, e.Mf[k].c, e.Mf[k].k), mu());
   }
   function pdEqHtml(c) {
-    let h = '<p>Ecuación de pendiente-deflexión para cada extremo de barra (n: extremo cercano, f: extremo lejano):</p>' +
-      F.eqLine('', `M<sub>nf</sub> = K(2θ<sub>n</sub> + θ<sub>f</sub> ${F.MINUS} 3ψ) + MEP<sub>nf</sub>, &nbsp; con K = 2EI/L`, '') +
-      (c.elements.some(e => e.kind === 'rh' || e.kind === 'hr') ? F.eqLine('', `M<sub>nf</sub> = 1.5K(θ<sub>n</sub> ${F.MINUS} ψ) + MEP<sub>nf</sub> ${F.MINUS} MEP<sub>fn</sub>/2 <small>(si el extremo lejano está articulado; M<sub>fn</sub> = 0)</small>`, '') : '');
+    let h = '<p>Ecuaciones de pendiente-deflexión de cada barra ij (i: primer nudo, j: segundo nudo):</p>' +
+      F.eqLine('', `M<sub>ij</sub> = MEP<sub>ij</sub> + K(2θ<sub>i</sub> + θ<sub>j</sub> + 3Δ/L)`, '') +
+      F.eqLine('', `M<sub>ji</sub> = MEP<sub>ji</sub> + K(θ<sub>i</sub> + 2θ<sub>j</sub> + 3Δ/L), &nbsp; con K = 2EI/L`, '') +
+      (c.elements.some(e => e.kind === 'rh' || e.kind === 'hr') ? F.eqLine('', `M<sub>nf</sub> = MEP<sub>nf</sub> ${F.MINUS} MEP<sub>fn</sub>/2 + 1.5K(θ<sub>n</sub> + Δ/L) <small>(si el extremo lejano f está articulado; M<sub>fn</sub> = 0)</small>`, '') : '') +
+      (c.nT ? '<p class="rnote">Δ: desplazamiento relativo entre los extremos de la barra, perpendicular a ella (Δ/L = −ψ, positivo cuando la cuerda gira en sentido horario).</p>' : '');
     const fixed = c.endNodes.filter(id => c.rot.indexOf(id) < 0 && c.supAt(id) && SUP()[c.supAt(id).type].z);
     const notes = [];
     if (fixed.length) notes.push(`θ = 0 en ${fixed.map(c.lab).join(', ')} (empotramiento)`);
-    if (!c.nT) notes.push('ψ = 0 en todas las barras, porque los apoyos no se desplazan');
+    if (!c.nT) notes.push('Δ = 0 en todas las barras, porque los apoyos no se desplazan');
     if (notes.length) h += `<p class="rnote">${notes.join('; ')}.</p>`;
     c.elements.forEach(e => {
       h += `<div class="seg-block"><h4>Barra ${e.name} <small>${kName(c, e)} = ${kTxt(c, e)}${pdNum(c) ? ` ${fu()}·${lu()}` : ''}</small></h4>` + pdEndHtml(c, e, 0) + pdEndHtml(c, e, 1) + '</div>';

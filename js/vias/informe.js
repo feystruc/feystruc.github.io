@@ -424,7 +424,8 @@
       ${rs.cons.length ? `<h4 class="nf-h">A tener en cuenta</h4><ul class="rlist vr-cons">${rs.cons.map(t => `<li>${t}</li>`).join('')}</ul>` : ''}
       <p class="rnote">${CRIT}</p></div>`;
     x += P.finCard(z, it.ri, false);
-    x += `<button class="btn primary block" data-act="vrreport">Ver informe completo</button>`;
+    x += `<div class="btn-row"><button class="btn primary" data-act="vrreport">Ver informe en la aplicación</button><button class="btn" data-act="vrpdf"${window.ARM_HOSTED ? ' disabled title="En esta vista no se pueden descargar archivos"' : ''}>Descargar PDF</button></div>`;
+    if (window.ARM_HOSTED) x += `<p class="rnote">La descarga en PDF funciona en la versión completa (https://feystruc.github.io).</p>`;
     return x;
   }
   function change(t) {
@@ -436,7 +437,9 @@
     return null;
   }
   function click(act) {
-    if (act === 'vrreport') { ARM.report.openDoc(build); return false; }
+    const fname = () => { const ev = evaluate(), it = ev.items.length ? shown(ev) : null; return `Informe ${it ? it.r.name : 'ruta'}.pdf`.replace(/[\/:*?"<>|]/g, '-'); };
+    if (act === 'vrreport') { ARM.report.openDoc(build, { pdf: fname() }); return false; }
+    if (act === 'vrpdf') { ARM.report.openDoc(build, { pdf: fname(), autoPdf: true }); return false; }
     return null;
   }
 
