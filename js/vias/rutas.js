@@ -118,7 +118,8 @@
     }
     // escala del plano para abrir el compás: la escrita, la de la calibración del PDF o la recomendada
     const bgp = PL && PL.bg && PL.bg.pdf && PL.bg.calibrated && PL.bg.pdf.E;
-    out.esc = z.esc > 0 ? { E: z.esc, src: 'escrita' } : bgp ? { E: bgp, src: 'pdf' } : out.scale ? { E: out.scale.E, src: 'rec' } : null;
+    const dxfE = PL && PL.cn && PL.cn.dxf && PL.cn.dxf.E > 1 && PL.cn.dxf.E;
+    out.esc = z.esc > 0 ? { E: z.esc, src: 'escrita' } : dxfE ? { E: dxfE, src: 'dxf' } : bgp ? { E: bgp, src: 'pdf' } : out.scale ? { E: out.scale.E, src: 'rec' } : null;
     if (z.eq > 0 && z.pc > 0) { out.a = z.eq / (z.pc / 100); if (out.esc) out.aPlano = out.a / out.esc.E * 100; }
     return out;
   }
@@ -209,7 +210,7 @@
         ${plan ? `<p class="rnote">Abscisas desde la planta${auto ? '; cotas interpoladas de las curvas de nivel (en cursiva; si escribes una, queda fija)' : '; escribe la cota de cada vértice'}.</p>` : `<button class="btn block" data-act="addp" data-r="${ri}">+ Agregar punto</button>`}</div>`;
     });
     x += `<button class="btn block" data-act="addr">+ Agregar otra ruta para comparar</button>`;
-    const escTxt = R.esc ? { escrita: 'la escala escrita', pdf: 'la escala del PDF calibrado', rec: `la escala de dibujo recomendada (hoja ${z.sheet || 'A3'})` }[R.esc.src] : '';
+    const escTxt = R.esc ? { escrita: 'la escala escrita', dxf: 'la escala del papel del DXF', pdf: 'la escala del PDF calibrado', rec: `la escala de dibujo recomendada (hoja ${z.sheet || 'A3'})` }[R.esc.src] : '';
     x += `<div class="card"><h3>Línea de ceros <small>abertura del compás</small></h3><div class="grid2">
       ${numField('Equidistancia entre curvas', 'eq', z.eq, 'm')}${numField('Pendiente de la línea', 'pc', z.pc, '%')}
       ${numField('Escala del plano 1:', 'esc', z.esc, '', R.esc && R.esc.src !== 'escrita' ? String(R.esc.E) : 'p. ej. 2000')}

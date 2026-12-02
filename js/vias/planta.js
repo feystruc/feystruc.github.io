@@ -14,71 +14,245 @@
   let cal = null;     // calibración en curso: [p1]
   const view = { cx: 0, cy: 0, k: 1, ready: false };
   let hover = null, drag = null, raf = 0;
-  try { const s = localStorage.getItem(BGKEY); if (s) { const o = JSON.parse(s); bg = o.bg || null; cn = o.cn || null; } } catch (e) { /* sin almacenamiento */ }
+  try { const s = localStorage.getItem(BGKEY); if (s) { const o = JSON.parse(s); bg = o.bg || null; cn = o.cn || null; if (cn && cn.dxf) buildCn(); } } catch (e) { cn = null; /* sin almacenamiento */ }
   function persist() {
-    try { localStorage.setItem(BGKEY, JSON.stringify({ bg, cn })); return true; }
+    try { localStorage.setItem(BGKEY, JSON.stringify({ bg, cn: cn && cn.dxf ? { dxf: cn.dxf, name: cn.name, layers: cn.layers } : cn })); return true; }
     catch (e) { return false; }
   }
 
   /* ---------- lectura de DXF ---------- */
+  // unidades del dibujo ($INSUNITS) en metros
+  const INSUNITS = { 1: 0.0254, 2: 0.3048, 4: 0.001, 5: 0.01, 6: 1, 7: 1000, 14: 0.1 };
+  const UNITS = [['m', 1, 'metros'], ['cm', 0.01, 'centímetros'], ['mm', 0.001, 'milímetros'], ['km', 1000, 'kilómetros'], ['ft', 0.3048, 'pies'], ['in', 0.0254, 'pulgadas']];
+  /** pares (código, valor); si una línea de código no es un número entero se salta para volver a alinear */
+  function dxfPairs(text) {
+    const L = text.split(/\r\n|\r|\n/), out = [];
+    for (let i = 0; i + 1 < L.length;) {
+      const s = L[i].trim();
+      if (!/^-?\d+$/.test(s)) { i++; continue; }
+      out.push([+s, L[i + 1].replace(/\s+$/, '').replace(/^\s+/, '')]);
+      i += 2;
+    }
+    return out;
+  }
+  const g1 = (g, c, d) => { const e = g.find(p => p[0] === c); return e ? (c >= 10 && c < 60 || c === 210 || c === 220 || c === 230 ? +e[1] : e[1]) : d; };
+  /** puntos de un arco de polilínea entre a y b con «bulge» = tan(θ/4) */
+  function bulgeArc(a, b, bulge, out) {
+    const th = 4 * Math.atan(bulge), dx = b[0] - a[0], dy = b[1] - a[1], d = Math.hypot(dx, dy);
+    if (!d || Math.abs(th) < 1e-9) { out.push(b); return; }
+    const h = d / 2 / Math.tan(th / 2), c = [(a[0] + b[0]) / 2 - dy / d * h, (a[1] + b[1]) / 2 + dx / d * h];
+    const r = Math.hypot(a[0] - c[0], a[1] - c[1]), a0 = Math.atan2(a[1] - c[1], a[0] - c[0]);
+    const n = Math.max(2, Math.ceil(Math.abs(th) / (Math.PI / 24)));
+    for (let k = 1; k < n; k++) out.push([c[0] + r * Math.cos(a0 + th * k / n), c[1] + r * Math.sin(a0 + th * k / n)]);
+    out.push(b);
+  }
+  /** puntos sobre una B-spline (NURBS) con el algoritmo de De Boor */
+  function splinePts(deg, knots, ctrl, w) {
+    const n = ctrl.length;
+    if (n <= deg || knots.length !== n + deg + 1) return ctrl.map(p => [p[0], p[1]]);
+    const t0 = knots[deg], t1 = knots[n], N = Math.max(8, n * 8), out = [];
+    for (let s = 0; s <= N; s++) {
+      const t = Math.min(t0 + (t1 - t0) * s / N, t1 - 1e-12 * Math.max(1, Math.abs(t1)));
+      let k = deg;
+      while (k < n - 1 && t >= knots[k + 1]) k++;
+      const dd = [];
+      for (let j = 0; j <= deg; j++) { const p = ctrl[k - deg + j], wj = w ? w[k - deg + j] : 1; dd.push([p[0] * wj, p[1] * wj, wj]); }
+      for (let r = 1; r <= deg; r++) for (let j = deg; j >= r; j--) {
+        const i = k - deg + j, den = knots[i + deg - r + 1] - knots[i], al = den ? (t - knots[i]) / den : 0;
+        dd[j] = [0, 1, 2].map(q => (1 - al) * dd[j - 1][q] + al * dd[j][q]);
+      }
+      const q = dd[deg];
+      out.push([q[0] / q[2], q[1] / q[2]]);
+    }
+    return out;
+  }
+  /** texto de un MTEXT sin códigos de formato */
+  const mtextPlain = s => s.replace(/\\[PpNn~]/g, ' ').replace(/\\[A-Za-z][^;\\{}]*;/g, '').replace(/\\[LlOoKk]/g, '').replace(/[{}]/g, '').trim();
+  /** lee entidades de las secciones ENTITIES y BLOCKS (los bloques se insertan con su escala, giro y desplazamiento) */
   function parseDXF(text) {
-    const L = text.split(/\r?\n/);
-    const pairs = [];
-    for (let i = 0; i + 1 < L.length; i += 2) pairs.push([parseInt(L[i], 10), L[i + 1].trim()]);
-    let inEnt = false, cur = null, poly = null;
-    const lines = [], layers = new Set();
-    const flush = () => {
-      if (!cur) return;
-      const t = cur.type;
-      if (t === 'LWPOLYLINE' && cur.pts.length > 1) lines.push({ z: cur.elev || 0, pts: cur.closed ? cur.pts.concat([cur.pts[0]]) : cur.pts, layer: cur.layer });
-      else if (t === 'LINE' && cur.p1 && cur.p2) lines.push({ z: (cur.p1[2] + cur.p2[2]) / 2, pts: [cur.p1.slice(0, 2), cur.p2.slice(0, 2)], layer: cur.layer });
-      else if (t === 'SPLINE' && cur.pts.length > 1) lines.push({ z: cur.zs.length ? cur.zs[0] : 0, pts: cur.pts, layer: cur.layer });
-      else if (t === 'VERTEX' && poly) { if (cur.v) { poly.pts.push(cur.v.slice(0, 2)); poly.zs.push(cur.v[2]); } }
-      cur = null;
+    const P = dxfPairs(text);
+    let sec = '', blk = null, poly = null, ent = null, hvar = '';
+    const top = [], blocks = {}, hdr = {};
+    const keep = () => sec === 'ENTITIES' || (sec === 'BLOCKS' && blk);
+    const end = () => {
+      if (!ent) return;
+      if (ent.type === 'VERTEX') { if (poly) poly.verts.push(ent); }
+      else if (ent !== poly && ent.type !== 'SECTION' && ent.type !== 'BLOCK' && keep()) (blk ? blk.ents : top).push(ent);
+      ent = null;
     };
-    for (let i = 0; i < pairs.length; i++) {
-      const [c, v] = pairs[i];
+    for (const [c, v] of P) {
       if (c === 0) {
-        flush();
-        if (v === 'SECTION') { const nx = pairs[i + 1]; inEnt = nx && nx[0] === 2 && nx[1] === 'ENTITIES'; continue; }
-        if (v === 'ENDSEC') { inEnt = false; continue; }
-        if (!inEnt) continue;
-        if (v === 'SEQEND') { if (poly && poly.pts.length > 1) lines.push({ z: poly.zs.some(z => z) ? poly.zs.reduce((a, b) => a + b, 0) / poly.zs.length : poly.elev || 0, pts: poly.closed ? poly.pts.concat([poly.pts[0]]) : poly.pts, layer: poly.layer }); poly = null; continue; }
-        if (v === 'POLYLINE') { poly = { pts: [], zs: [], elev: 0, layer: '', closed: false }; cur = { type: 'POLYHEAD' }; continue; }
-        cur = { type: v, pts: [], zs: [], layer: '', elev: 0 };
+        end();
+        if (v === 'SECTION') { ent = { type: 'SECTION', g: [] }; continue; }
+        if (v === 'ENDSEC') { sec = ''; continue; }
+        if (v === 'BLOCK' && sec === 'BLOCKS') { blk = { name: '', ents: [], base: [0, 0, 0] }; ent = { type: 'BLOCK', g: [] }; continue; }
+        if (v === 'ENDBLK') { if (blk) blocks[blk.name] = blk; blk = null; continue; }
+        if (v === 'POLYLINE') { poly = { type: 'POLYLINE', g: [], verts: [] }; ent = poly; continue; }
+        if (v === 'SEQEND') { if (poly && keep()) (blk ? blk.ents : top).push(poly); poly = null; continue; }
+        if (v === 'EOF') break;
+        ent = { type: v, g: [] };
         continue;
       }
-      if (!cur) continue;
-      if (c === 8) { cur.layer = v; layers.add(v); if (cur.type === 'POLYHEAD' && poly) poly.layer = v; }
-      if (cur.type === 'POLYHEAD' && poly) { if (c === 30) poly.elev = +v; if (c === 70) poly.closed = (+v & 1) === 1; continue; }
-      if (cur.type === 'LWPOLYLINE') { if (c === 38) cur.elev = +v; else if (c === 70) cur.closed = (+v & 1) === 1; else if (c === 10) cur.pts.push([+v, 0]); else if (c === 20 && cur.pts.length) cur.pts[cur.pts.length - 1][1] = +v; }
-      else if (cur.type === 'VERTEX') { if (c === 10) cur.v = [+v, 0, 0]; else if (c === 20 && cur.v) cur.v[1] = +v; else if (c === 30 && cur.v) cur.v[2] = +v; }
-      else if (cur.type === 'LINE') { if (c === 10) cur.p1 = [+v, 0, 0]; else if (c === 20) cur.p1[1] = +v; else if (c === 30) cur.p1[2] = +v; else if (c === 11) cur.p2 = [+v, 0, 0]; else if (c === 21) cur.p2[1] = +v; else if (c === 31) cur.p2[2] = +v; }
-      else if (cur.type === 'SPLINE') { if (c === 10) cur.pts.push([+v, 0]); else if (c === 20 && cur.pts.length) cur.pts[cur.pts.length - 1][1] = +v; else if (c === 30) cur.zs.push(+v); }
+      if (ent && ent.type === 'SECTION') { if (c === 2) { sec = v; ent = null; } continue; }
+      if (sec === 'HEADER') { if (c === 9) hvar = v; else if (hvar === '$INSUNITS' && c === 70) hdr.insunits = +v; continue; }
+      if (ent && ent.type === 'BLOCK') { if (c === 2) blk.name = v; else if (c === 10) blk.base[0] = +v; else if (c === 20) blk.base[1] = +v; else if (c === 30) blk.base[2] = +v; continue; }
+      if (ent) ent.g.push([c, v]);
     }
-    flush();
-    return { lines, layers: [...layers] };
+    end();
+    const lines = [], texts = [], layers = new Set();
+    const addLine = (pts, z, layer) => { if (pts.length > 1 && pts.every(p => isFinite(p[0]) && isFinite(p[1]))) { lines.push({ pts, z, layer }); layers.add(layer); } };
+    function walk(ents, T, lay0, depth) {
+      for (const e of ents) {
+        const g = e.g, layer0 = g1(g, 8, '0'), layer = layer0 === '0' && lay0 ? lay0 : layer0;
+        const mir = g1(g, 230, 1) < 0;                 // sistema de coordenadas del objeto visto desde abajo
+        const o = p => (mir ? [-p[0], p[1], p[2] || 0] : p);
+        const W = (pts, z) => pts.map(p => T([...o([p[0], p[1], 0]).slice(0, 2), z]));
+        const put = (pts, z) => { const q = W(pts, z || 0); addLine(q.map(p => [p[0], p[1]]), q.length ? q.reduce((s, p) => s + p[2], 0) / q.length : 0, layer); };
+        if (e.type === 'LWPOLYLINE') {
+          const vs = [];
+          g.forEach(([c, v]) => { if (c === 10) vs.push({ x: +v, y: 0, b: 0 }); else if (c === 20 && vs.length) vs[vs.length - 1].y = +v; else if (c === 42 && vs.length) vs[vs.length - 1].b = +v; });
+          const closed = (+g1(g, 70, 0) & 1) === 1, pts = vs.length ? [[vs[0].x, vs[0].y]] : [];
+          for (let i = 0; i < vs.length - (closed ? 0 : 1); i++) { const a = vs[i], b = vs[(i + 1) % vs.length]; if (a.b) bulgeArc([a.x, a.y], [b.x, b.y], a.b, pts); else pts.push([b.x, b.y]); }
+          put(pts, g1(g, 38, 0));
+        } else if (e.type === 'POLYLINE') {
+          const fl = +g1(g, 70, 0);
+          if (fl & (16 | 64)) continue;              // mallas
+          const is3d = (fl & 8) === 8, closed = (fl & 1) === 1, elev = g1(g, 30, 0);
+          const vs = e.verts.filter(vx => !(+g1(vx.g, 70, 0) & (16 | 128))).map(vx => ({ x: g1(vx.g, 10, 0), y: g1(vx.g, 20, 0), z: is3d ? g1(vx.g, 30, 0) : elev, b: is3d ? 0 : g1(vx.g, 42, 0) }));
+          if (vs.length < 2) continue;
+          if (is3d) {
+            const q = vs.map(vx => T([vx.x, vx.y, vx.z]));
+            if (closed) q.push(q[0]);
+            addLine(q.map(p => [p[0], p[1]]), q.reduce((s, p) => s + p[2], 0) / q.length, layer);
+          } else {
+            const pts = [[vs[0].x, vs[0].y]];
+            for (let i = 0; i < vs.length - (closed ? 0 : 1); i++) { const a = vs[i], b = vs[(i + 1) % vs.length]; if (a.b) bulgeArc([a.x, a.y], [b.x, b.y], a.b, pts); else pts.push([b.x, b.y]); }
+            put(pts, elev);
+          }
+        } else if (e.type === 'LINE') {
+          const q = [T([g1(g, 10, 0), g1(g, 20, 0), g1(g, 30, 0)]), T([g1(g, 11, 0), g1(g, 21, 0), g1(g, 31, 0)])];
+          addLine(q.map(p => [p[0], p[1]]), (q[0][2] + q[1][2]) / 2, layer);
+        } else if (e.type === 'ARC' || e.type === 'CIRCLE') {
+          const cx = g1(g, 10, 0), cy = g1(g, 20, 0), r = g1(g, 40, 0);
+          let a0 = e.type === 'ARC' ? g1(g, 50, 0) : 0, a1 = e.type === 'ARC' ? g1(g, 51, 360) : 360;
+          if (a1 <= a0) a1 += 360;
+          const n = Math.max(4, Math.ceil((a1 - a0) / 7.5)), pts = [];
+          for (let k = 0; k <= n; k++) { const t = (a0 + (a1 - a0) * k / n) * Math.PI / 180; pts.push([cx + r * Math.cos(t), cy + r * Math.sin(t)]); }
+          put(pts, g1(g, 30, 0));
+        } else if (e.type === 'SPLINE') {
+          const deg = +g1(g, 71, 3), knots = [], ctrl = [], w = [], fit = [];
+          g.forEach(([c, v]) => {
+            if (c === 40) knots.push(+v); else if (c === 41) w.push(+v);
+            else if (c === 10) ctrl.push([+v, 0, 0]); else if (c === 20 && ctrl.length) ctrl[ctrl.length - 1][1] = +v; else if (c === 30 && ctrl.length) ctrl[ctrl.length - 1][2] = +v;
+            else if (c === 11) fit.push([+v, 0, 0]); else if (c === 21 && fit.length) fit[fit.length - 1][1] = +v; else if (c === 31 && fit.length) fit[fit.length - 1][2] = +v;
+          });
+          const src = ctrl.length ? ctrl : fit, zs = src.map(p => p[2]);
+          const pts = ctrl.length > deg ? splinePts(deg, knots, ctrl, w.length === ctrl.length ? w : null) : fit.map(p => [p[0], p[1]]);
+          const q = pts.map(p => T([...o([p[0], p[1], 0]).slice(0, 2), zs.length ? zs.reduce((s, z) => s + z, 0) / zs.length : 0]));
+          addLine(q.map(p => [p[0], p[1]]), q.length ? q[0][2] : 0, layer);
+        } else if (e.type === 'TEXT' || e.type === 'MTEXT' || e.type === 'ATTRIB') {
+          let t = e.type === 'MTEXT' ? mtextPlain(g.filter(p => p[0] === 3).map(p => p[1]).join('') + g1(g, 1, '')) : g1(g, 1, '');
+          const al = e.type !== 'MTEXT' && (+g1(g, 72, 0) || +g1(g, 73, 0) || +g1(g, 74, 0)) && g.some(p => p[0] === 11);
+          const p = T([al ? g1(g, 11, 0) : g1(g, 10, 0), al ? g1(g, 21, 0) : g1(g, 20, 0), 0]);
+          const h = g1(g, 40, 0) * (T.k || 1);
+          if (t) texts.push({ x: p[0], y: p[1], t: String(t).trim(), h, layer });
+        } else if (e.type === 'INSERT' && depth < 8) {
+          const b = blocks[g1(g, 2, '')];
+          if (!b) continue;
+          const ix = g1(g, 10, 0), iy = g1(g, 20, 0), iz = g1(g, 30, 0), sx = g1(g, 41, 1) || 1, sy = g1(g, 42, 1) || 1, sz = g1(g, 43, 1) || 1;
+          const rot = g1(g, 50, 0) * Math.PI / 180, cs = Math.cos(rot), sn = Math.sin(rot), bs = b.base;
+          const T2 = p => {
+            const x = (p[0] - bs[0]) * sx, y = (p[1] - bs[1]) * sy;
+            const q = o([ix + x * cs - y * sn, iy + x * sn + y * cs, iz + ((p[2] || 0) - bs[2]) * sz]);
+            return T(q);
+          };
+          T2.k = (T.k || 1) * Math.abs(sy);
+          walk(b.ents, T2, layer, depth + 1);
+        }
+      }
+    }
+    const I = p => [p[0], p[1], p[2] || 0];
+    I.k = 1;
+    walk(top, I, '', 0);
+    return { lines, texts, layers: [...layers], insunits: hdr.insunits };
   }
   const RIVER = /r[ií]o|quebrada|ca[nñ]o|drenaj|cauce|agua|river|stream/i;
-  /** convierte lo leído del DXF en curvas de nivel (y ríos, si vienen en capas con ese nombre) */
-  function loadDXF(text, name) {
-    const d = parseDXF(text);
-    if (!d.lines.length) return { error: 'El archivo no tiene polilíneas ni líneas en la sección de entidades.' };
-    const rivers = d.lines.filter(l => RIVER.test(l.layer || ''));
-    let lines = d.lines.filter(l => !RIVER.test(l.layer || ''));
-    // reduce puntos muy densos para dibujar y consultar rápido
+  const numLabel = t => { const m = /^[^\d-]{0,8}(-?\d+(?:[.,]\d+)?)\s*(?:m|msnm|m\.s\.n\.m\.?)?$/i.exec(t.trim()); return m ? +m[1].replace(',', '.') : null; };
+  /** cotas de las curvas sin elevación tomadas del texto (número) más cercano a cada una */
+  function labelZ(lines, texts, diag) {
+    const lab = texts.map(t => ({ ...t, v: numLabel(t.t) })).filter(t => t.v != null);
+    if (!lab.length) return 0;
+    const got = lines.map(() => []);
+    lab.forEach(t => {
+      let best = -1, bd = Infinity;
+      lines.forEach((l, i) => { const d = polyDist([t.x, t.y], l.pts); if (d < bd) { bd = d; best = i; } });
+      const tol = Math.max(3 * (t.h || 0), diag * 0.02);
+      if (best >= 0 && bd <= tol) got[best].push({ v: t.v, d: bd });
+    });
+    let n = 0;
+    lines.forEach((l, i) => { if (got[i].length) { got[i].sort((a, b) => a.d - b.d); l.z = got[i][0].v; n++; } else l.z = null; });
+    return n;
+  }
+  /** curvas en metros a partir de lo leído (unidades del dibujo × escala del papel) y capas activas */
+  function buildCn() {
+    const D = cn.dxf, f = D.u * (D.E || 1), off = new Set(D.off || []);
+    let lines = D.all.filter(l => !off.has(l.layer)).map(l => ({ z: l.z, pts: l.pts.map(p => [p[0] * f, p[1] * f]), layer: l.layer }));
     const total = lines.reduce((s, l) => s + l.pts.length, 0), step = Math.max(1, Math.ceil(total / 60000));
-    if (step > 1) lines = lines.map(l => ({ z: l.z, pts: l.pts.filter((p, i) => i % step === 0 || i === l.pts.length - 1) }));
-    else lines = lines.map(l => ({ z: l.z, pts: l.pts }));
-    const zs = [...new Set(lines.map(l => Math.round(l.z * 1000) / 1000))].sort((a, b) => a - b);
+    if (step > 1) lines = lines.map(l => ({ z: l.z, layer: l.layer, pts: l.pts.filter((p, i) => i % step === 0 || i === l.pts.length - 1) }));
+    const known = lines.filter(l => l.z != null);
+    const zs = [...new Set(known.map(l => Math.round(l.z * 1000) / 1000))].sort((a, b) => a - b);
     const diffs = [];
     for (let i = 1; i < zs.length; i++) diffs.push(Math.round((zs[i] - zs[i - 1]) * 1000) / 1000);
     const cnt = {}; diffs.forEach(v => { if (v > 0) cnt[v] = (cnt[v] || 0) + 1; });
     const eq = +(Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0] || 0);
-    const bbox = bboxOf(lines.flatMap(l => l.pts));
-    cn = { lines, eq, zmin: zs[0], zmax: zs[zs.length - 1], hasZ: zs.some(z => z !== 0), bbox, name: name || 'curvas.dxf', layers: d.layers };
+    // las líneas sin cota (marco, cuadrícula, textos) se dibujan en gris y no cuentan para las cotas
+    Object.assign(cn, { lines: known, other: lines.filter(l => l.z == null), eq, zmin: zs[0], zmax: zs[zs.length - 1], hasZ: zs.length > 1 || (zs.length === 1 && zs[0] !== 0), bbox: bboxOf(lines.flatMap(l => l.pts)) });
+  }
+  /** convierte lo leído del DXF en curvas de nivel (y ríos, si vienen en capas con ese nombre) */
+  function loadDXF(text, name) {
+    const d = parseDXF(text);
+    if (!d.lines.length) return { error: 'El archivo no tiene polilíneas, líneas, arcos ni splines en la sección de entidades (puede estar en formato binario: guárdalo como DXF ASCII).' };
+    const rivers = d.lines.filter(l => RIVER.test(l.layer || ''));
+    const all = d.lines.filter(l => !RIVER.test(l.layer || ''));
+    const bb = bboxOf(all.flatMap(l => l.pts)), diag = Math.hypot(bb.x1 - bb.x0, bb.y1 - bb.y0);
+    // cotas: elevación de las polilíneas; si ninguna la tiene, el número escrito junto a cada curva
+    let src = 'elev', labeled = 0;
+    const nz = all.filter(l => Math.abs(l.z) > 1e-9);
+    if (!nz.length) { labeled = labelZ(all, d.texts, diag); src = labeled ? 'texto' : 'none'; if (!labeled) all.forEach(l => { l.z = null; }); }
+    else {
+      // líneas con elevación 0 entre curvas con cota (marco, cuadrícula…): sin cota si 0 queda lejos del rango
+      const zsn = nz.map(l => l.z), lo = Math.min(...zsn);
+      if (lo > 0) all.forEach(l => { if (Math.abs(l.z) <= 1e-9) l.z = null; });
+    }
+    // unidades: las del archivo ($INSUNITS) o metros; si el dibujo cabe en una hoja, se pide la escala del papel
+    const u = INSUNITS[d.insunits] || 1, ext = Math.max(bb.x1 - bb.x0, bb.y1 - bb.y0) * u;
+    const paper = ext > 0 && ext < 1.3 && u < 1;
+    cn = { dxf: { all, u, E: 1, off: [], ins: d.insunits || 0, paper, src, labeled, nTxt: d.texts.length }, name: name || 'curvas.dxf', layers: d.layers };
+    buildCn();
     bg = null;
-    return { rivers: rivers.map((l, i) => ({ name: (l.layer || 'Río') + (rivers.length > 1 ? ' ' + (i + 1) : ''), pts: l.pts })), stored: persist() };
+    const f = u;
+    return { rivers: rivers.map((l, i) => ({ name: (l.layer || 'Río') + (rivers.length > 1 ? ' ' + (i + 1) : ''), pts: l.pts.map(p => [p[0] * f, p[1] * f]), dxf: true })), stored: persist() };
+  }
+  /** cambia las unidades o la escala del papel del DXF y lleva al mismo factor todo lo trazado encima */
+  function setDxfScale(m, u, E) {
+    const D = cn && cn.dxf;
+    if (!D) return false;
+    const f0 = D.u * (D.E || 1), f1_ = (u || D.u) * (E || D.E || 1), r = f1_ / f0;
+    D.u = u || D.u; D.E = E || D.E || 1;
+    buildCn();
+    if (Math.abs(r - 1) > 1e-12) {
+      m.routes.forEach(rt => rt.pts.forEach(p => { if (ok(p.x)) { p.x *= r; p.y *= r; } }));
+      (m.obl || []).forEach(o => { o.x *= r; o.y *= r; });
+      (m.rivers || []).forEach(rv => { rv.pts = rv.pts.map(p => [p[0] * r, p[1] * r]); });
+    }
+    view.ready = false; persist();
+    return true;
+  }
+  /** escala del papel del plano: la del DXF, la del PDF calibrado o la escrita en la línea de ceros */
+  function paperE(m) {
+    if (cn && cn.dxf && cn.dxf.E > 1) return cn.dxf.E;
+    if (bg && bg.pdf && bg.calibrated && bg.pdf.E) return bg.pdf.E;
+    return m && m.esc > 0 ? m.esc : null;
   }
   function bboxOf(pts) {
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
@@ -338,7 +512,7 @@
   /* ---------- vista ---------- */
   function contentBox(z) {
     const pts = [];
-    if (cn) { const b = cn.bbox; pts.push([b.x0, b.y0], [b.x1, b.y1]); }
+    if (cn && cn.bbox && isFinite(cn.bbox.x0)) { const b = cn.bbox; pts.push([b.x0, b.y0], [b.x1, b.y1]); }
     if (bg) pts.push([0, 0], [bg.w * bg.s, -bg.h * bg.s]);
     z.routes.forEach(r => r.pts.forEach(p => { if (ok(p.x)) pts.push([p.x, p.y]); }));
     (z.obl || []).forEach(o => pts.push([o.x, o.y]));
@@ -376,7 +550,8 @@
         if (major) { thick += d; const mid = l.pts[Math.floor(l.pts.length / 2)], s = toS(mid[0], mid[1]); if (s[0] > 0 && s[0] < W && s[1] > 0 && s[1] < H) labs += `<text class="vp-cnl" x="${f1(s[0])}" y="${f1(s[1])}">${trim(l.z, 2)}</text>`; }
         else thin += d;
       });
-      g += `<path d="${thin}" class="vp-cn"/><path d="${thick}" class="vp-cn major"/>${labs}`;
+      const oth = (cn.other || []).map(l => l.pts.map((p, i) => { const s = toS(p[0], p[1]); return `${i ? 'L' : 'M'}${f1(s[0])} ${f1(s[1])}`; }).join('')).join('');
+      g += `${oth ? `<path d="${oth}" class="vp-cn other"/>` : ''}<path d="${thin}" class="vp-cn"/><path d="${thick}" class="vp-cn major"/>${labs}`;
     }
     // ríos
     (m.rivers || []).forEach((rv, i) => {
@@ -432,7 +607,8 @@
       const s = toS(lastV.x, lastV.y), L2 = Math.hypot(hover.x - lastV.x, hover.y - lastV.y);
       const lv = R.pts.filter(p => ok(p.x)), n = lv.length, prev = n > 1 ? lv[n - 2] : null, f = m.fin || {}, emin = f.emin > 0 ? f.emin : 0;
       const Rv = (R.Rpi && R.Rpi[n - 1] > 0 ? R.Rpi[n - 1] : null) || (f.R > 0 ? f.R : null);
-      let bad = false, txt = `L = ${num(L2, 1)} m`;
+      const pE = paperE(m);
+      let bad = false, txt = `L = ${num(L2, 1)} m${pE ? ` (${num(L2 / pE * 100, 2)} cm en el papel 1:${trim(pE, 0)})` : ''}`;
       const nc = newSegCheck(R, [hover.x, hover.y]);
       if (nc.cross) { bad = true; txt += ` · ⛔ cruza el tramo ${esc(nc.cross.name)}: aquí no se puede poner el vértice`; }
       if (nc.level) { bad = true; txt += ` · ⛔ la curva de nivel ${trim(nc.level.z, 1)} m quedaría con ${nc.level.n} puntos (máx. 2)`; }
@@ -460,7 +636,7 @@
     g += `<g class="vp-scale"><line x1="20" y1="${H - 22}" x2="${f1(20 + sc * view.k)}" y2="${H - 22}"/><line x1="20" y1="${H - 27}" x2="20" y2="${H - 17}"/><line x1="${f1(20 + sc * view.k)}" y1="${H - 27}" x2="${f1(20 + sc * view.k)}" y2="${H - 17}"/><text x="${f1(20 + sc * view.k / 2)}" y="${H - 30}">${trim(sc, 2)} m</text></g>`;
     const TOOLS = [['pan', '✋ Mover'], ['route', '✎ Ruta'], ['obl', '◆ Punto obligado'], ['river', '〰 Río'], ['cal', '📏 Calibrar'], ['del', '✕ Borrar']];
     const bar = `<div class="vp-bar">${TOOLS.map(([k, t]) => `<button class="tbtn${m.tool === k ? ' on' : ''}" data-vpt="${k}"${k === 'cal' && !bg ? ' disabled title="Sube primero una imagen del plano"' : ''}>${t}</button>`).join('')}<button class="tbtn" data-vpt="fit" title="Ajustar la vista">Ajustar</button></div>`;
-    const hint = { pan: 'Arrastra para mover · rueda para acercar', route: `Clic para agregar vértices a «${esc(R ? R.name : '')}»${a ? ` · el círculo es la abertura del compás a = ${num(a, 1)} m` : ''} · doble clic termina`, obl: 'Clic donde va el punto obligado', river: 'Clic para trazar el río · doble clic termina', cal: cal && cal.length ? 'Clic en el segundo punto de distancia conocida' : 'Clic en el primer punto de una distancia conocida', del: 'Clic sobre un vértice, punto obligado o río para borrarlo' }[m.tool || 'pan'];
+    const hint = { pan: 'Arrastra para mover · rueda para acercar', route: `Clic para agregar vértices a «${esc(R ? R.name : '')}»${a ? ` · el círculo es la abertura del compás a = ${num(a, 1)} m${paperE(m) ? ` = ${num(a / paperE(m) * 100, 2)} cm en el papel 1:${trim(paperE(m), 0)}` : ''}` : ''} · doble clic termina`, obl: 'Clic donde va el punto obligado', river: 'Clic para trazar el río · doble clic termina', cal: cal && cal.length ? 'Clic en el segundo punto de distancia conocida' : 'Clic en el primer punto de una distancia conocida', del: 'Clic sobre un vértice, punto obligado o río para borrarlo' }[m.tool || 'pan'];
     const info = hover ? `<div class="vp-cursor">E ${num(hover.x, 1)} · N ${num(hover.y, 1)}${hover.z != null ? ` · cota ≈ ${num(hover.z, 2)} m` : ''}</div>` : '';
     const svg = `<div class="vi-plan" style="width:${W}px;height:${H}px">${bar}<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" class="${cls || 'fig'} soilfig vifig vp-svg" xmlns="http://www.w3.org/2000/svg">${g}</svg><div class="vp-hint">${hint}</div>${info}${live}${!bg && !cn ? '<div class="vp-empty">Sube el plano con las curvas de nivel (imagen, PDF o DXF) desde el panel, o traza directamente las rutas, los ríos y los puntos obligados.</div>' : ''}</div>`;
     return { svg };
@@ -745,7 +921,24 @@
       }
       if (bg.calPx) x += `<div class="grid2">${V.numField(`Distancia real entre los dos puntos (${num(bg.calPx, 0)} px)`, 'calD', null, 'm')}<span></span></div><button class="btn primary block" data-act="vpcal">Aplicar la escala</button>`;
     }
-    else if (cn) x += `<p class="rnote">«${esc(cn.name)}»: ${cn.lines.length} curvas${cn.hasZ ? `, cotas de ${trim(cn.zmin, 2)} a ${trim(cn.zmax, 2)} m${cn.eq ? `, equidistancia ${trim(cn.eq, 3)} m` : ''}. La cota de cada vértice se interpola entre las dos curvas más cercanas.` : ' sin cota (elevación 0): las cotas se escriben en la tabla.'}</p>`;
+    else if (cn) {
+      const D = cn.dxf;
+      x += `<p class="rnote">«${esc(cn.name)}»: ${cn.lines.length} curvas con cota${cn.hasZ ? `, de ${trim(cn.zmin, 2)} a ${trim(cn.zmax, 2)} m${cn.eq ? `, equidistancia ${trim(cn.eq, 3)} m` : ''}` : ''}${cn.other && cn.other.length ? `; ${cn.other.length} líneas sin cota (marco, cuadrícula, vías…) se dibujan en gris y no cuentan` : ''}. ${cn.hasZ ? 'La cota de cada vértice se interpola entre las dos curvas más cercanas.' : 'Sin cotas: escríbelas en la tabla de la ruta.'}</p>`;
+      if (D) {
+        if (D.src === 'texto') x += `<p class="rnote">Las polilíneas no traen elevación: la cota de ${D.labeled} curvas se tomó del número escrito junto a cada una.</p>`;
+        if (D.src === 'none') x += `<p class="note warn-txt">⚠ Las curvas no traen elevación (todas están en 0) ni hay números escritos junto a ellas. En AutoCAD, dale a cada polilínea su elevación (propiedad «Elevación») o escribe la cota junto a cada curva.</p>`;
+        const uName = (UNITS.find(q => Math.abs(q[1] - D.u) < 1e-12) || UNITS[0]), f = D.u * (D.E || 1), bb = cn.bbox;
+        const wu = (bb.x1 - bb.x0) / f, hu = (bb.y1 - bb.y0) / f;
+        x += `<h4 class="nf-h">Medidas del dibujo</h4>
+          <div class="grid2"><label class="field"><span>Unidades del dibujo</span><select data-k="dxfU">${UNITS.map(([k, fu, n]) => `<option value="${fu}"${Math.abs(D.u - fu) < 1e-12 ? ' selected' : ''}>${n} (${k})</option>`).join('')}</select></label>${V.numField('Escala del papel 1:', 'dxfE', D.E > 1 ? D.E : null, '', 'vacío = terreno')}</div>
+          ${D.paper && !(D.E > 1) ? `<p class="note warn-txt">⚠ El dibujo mide ${num(wu, 0)} × ${num(hu, 0)} ${uName[0]}: cabe en una hoja, así que parece dibujado a escala del papel. Escribe la escala del plano (por ejemplo 2000 para 1:2000).</p>` : ''}
+          <p class="rnote">El dibujo mide ${num(wu, 1)} × ${num(hu, 1)} ${uName[0]}${D.E > 1 ? ` en el papel; a escala 1:${trim(D.E, 0)} son ${num(bb.x1 - bb.x0, 1)} × ${num(bb.y1 - bb.y0, 1)} m en el terreno` : ` = ${num(bb.x1 - bb.x0, 1)} × ${num(bb.y1 - bb.y0, 1)} m`}. Si las curvas se dibujaron sobre la hoja (en mm o cm, como el plano impreso), elige esas unidades y escribe la escala: todo pasa a metros del terreno y la abertura del compás y las longitudes también se dan en cm del papel. Si el DXF está en coordenadas del terreno, deja la escala vacía.</p>`;
+        if (cn.layers && cn.layers.length > 1) {
+          const cnt = {}; D.all.forEach(l => { cnt[l.layer] = (cnt[l.layer] || 0) + 1; });
+          x += `<h4 class="nf-h">Capas</h4><div class="vp-lays">${cn.layers.filter(l => cnt[l]).map(l => `<label class="check sm"><input type="checkbox" data-k="dxfLay" data-lay="${esc(l)}"${(D.off || []).includes(l) ? '' : ' checked'}> ${esc(l)} <small>(${cnt[l]})</small></label>`).join('')}</div><p class="rnote">Quita las capas que no son curvas de nivel (marco, textos, vías, cuadrícula).</p>`;
+        }
+      }
+    }
     else x += `<p class="rnote">DXF exportado de AutoCAD o Civil 3D con las curvas como polilíneas con elevación. Si trae capas de ríos o quebradas (con «río», «quebrada», «caño» o «drenaje» en el nombre), también se cargan como ríos.</p>`;
     if (bg || cn) x += `<button class="btn block" data-act="vpclear">Quitar el plano</button>`;
     x += `</div>`;
@@ -814,6 +1007,9 @@
     if (t.dataset.rvn != null) { m.rivers[+t.dataset.rvn].name = t.value; return true; }
     if (t.dataset.k === 'active') { m.active = +t.value; return true; }
     if (t.dataset.k === 'calD' || t.dataset.k === 'pdfE' || t.dataset.k === 'pdfPage') return false; // se aplican con su botón
+    if (t.dataset.k === 'dxfU') { setDxfScale(m, +t.value, null); return true; }
+    if (t.dataset.k === 'dxfE') { const v = V.readNum(t, 0); if (v === undefined) return false; setDxfScale(m, null, v > 0 ? v : 1); return true; }
+    if (t.dataset.k === 'dxfLay' && cn && cn.dxf) { const D = cn.dxf, l = t.dataset.lay; D.off = (D.off || []).filter(q => q !== l); if (!t.checked) D.off.push(l); buildCn(); view.ready = false; persist(); return true; }
     if (t.dataset.k === 'finOn') { m.fin = m.fin || {}; m.fin.on = t.checked; return true; }
     if (t.dataset.k === 'finR' || t.dataset.k === 'finC' || t.dataset.k === 'finE') { m.fin = m.fin || {}; const v = V.readNum(t, 0); if (v !== undefined) m.fin[{ finR: 'R', finC: 'c', finE: 'emin' }[t.dataset.k]] = v; return true; }
     if (t.dataset.k === 'finLc') { m.fin = m.fin || {}; m.fin.lc = t.value; return true; }
@@ -822,5 +1018,5 @@
     return null;
   }
 
-  ARM.viasPlanta = { figure, panel, finCard, click, change, sync, checks, zAt, issues, parseDXF, loadDXF, hasPlan, demoContours, contoursFrom, openPdf, pdfImage, finalAlign, polyDist, segX, azOf, resetView: () => { view.ready = false; }, get cn() { return cn; }, get bg() { return bg; } };
+  ARM.viasPlanta = { paperE, setDxfScale, figure, panel, finCard, click, change, sync, checks, zAt, issues, parseDXF, loadDXF, hasPlan, demoContours, contoursFrom, openPdf, pdfImage, finalAlign, polyDist, segX, azOf, resetView: () => { view.ready = false; }, get cn() { return cn; }, get bg() { return bg; } };
 })(window.ARM = window.ARM || {});
