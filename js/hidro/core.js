@@ -71,6 +71,56 @@
     for (const s of stations) { const d2 = (x - s.x) ** 2 + (y - s.y) ** 2; if (d2 < 1e-9) return s.P; const w = 1 / Math.pow(d2, pw / 2); sw += w; sz += w * s.P; }
     return sz / sw;
   }
+  /** triangulación de Delaunay (Bowyer-Watson) de los puntos [x, y]: devuelve triángulos [i, j, k] */
+  function delaunay(P) {
+    const n = P.length;
+    if (n < 3) return [];
+    const b = bbox(P), d = Math.max(b.x1 - b.x0, b.y1 - b.y0) || 1, mx = (b.x0 + b.x1) / 2, my = (b.y0 + b.y1) / 2;
+    const V = P.concat([[mx - 20 * d, my - d], [mx, my + 20 * d], [mx + 20 * d, my - d]]);
+    const circ = (i, j, k) => {
+      const [ax, ay] = V[i], [bx, by] = V[j], [cx, cy] = V[k], D = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+      if (Math.abs(D) < 1e-12) return { x: 0, y: 0, r2: Infinity };
+      const a2 = ax * ax + ay * ay, b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
+      const x = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / D, y = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / D;
+      return { x, y, r2: (ax - x) ** 2 + (ay - y) ** 2 };
+    };
+    let T = [{ v: [n, n + 1, n + 2], c: circ(n, n + 1, n + 2) }];
+    for (let p = 0; p < n; p++) {
+      const [px, py] = V[p], bad = [], keep = [];
+      T.forEach(t => ((px - t.c.x) ** 2 + (py - t.c.y) ** 2 < t.c.r2 * (1 + 1e-12) ? bad : keep).push(t));
+      const edges = new Map();
+      bad.forEach(t => [[0, 1], [1, 2], [2, 0]].forEach(([a, c]) => { const e = [t.v[a], t.v[c]], k = Math.min(...e) + ',' + Math.max(...e); edges.set(k, edges.has(k) ? null : e); }));
+      edges.forEach(e => { if (e) keep.push({ v: [e[0], e[1], p], c: circ(e[0], e[1], p) }); });
+      T = keep;
+    }
+    return T.filter(t => t.v.every(i => i < n)).map(t => t.v).filter(([i, j, k]) => Math.abs(areaSigned([P[i], P[j], P[k]])) > 1e-12 * d * d);
+  }
+  /** interpolación lineal sobre la red de triángulos (como se trazan las isoyetas a mano); fuera de la red se toma
+      el valor interpolado en el punto más cercano del borde de la red */
+  function tin(stations) {
+    const P = stations.map(s => [s.x, s.y]), Z = stations.map(s => s.P), tris = delaunay(P);
+    const cnt = new Map();
+    tris.forEach(t => [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]].forEach(e => { const k = Math.min(...e) + ',' + Math.max(...e); cnt.set(k, (cnt.get(k) || 0) + 1); }));
+    let hull = [...cnt].filter(([, c]) => c === 1).map(([k]) => k.split(',').map(Number));
+    if (!tris.length) { hull = []; for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) hull.push([i, j]); }
+    const f = (x, y) => {
+      if (P.length === 1) return Z[0];
+      for (const [i, j, k] of tris) {
+        const [ax, ay] = P[i], [bx, by] = P[j], [cx, cy] = P[k], D = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+        const l1 = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / D, l2 = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / D, l3 = 1 - l1 - l2;
+        if (l1 >= -1e-9 && l2 >= -1e-9 && l3 >= -1e-9) return l1 * Z[i] + l2 * Z[j] + l3 * Z[k];
+      }
+      let best = Infinity, v = Z[0];
+      hull.forEach(([i, j]) => {
+        const [ax, ay] = P[i], [bx, by] = P[j], L2 = (bx - ax) ** 2 + (by - ay) ** 2, t = L2 ? Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / L2)) : 0;
+        const d2 = (x - ax - t * (bx - ax)) ** 2 + (y - ay - t * (by - ay)) ** 2;
+        if (d2 < best) { best = d2; v = Z[i] + t * (Z[j] - Z[i]); }
+      });
+      return v;
+    };
+    f.tris = tris;
+    return f;
+  }
   function bbox(pts) {
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     pts.forEach(([x, y]) => { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); });
@@ -149,5 +199,5 @@
     return m;
   }
 
-  ARM.hidro = { SYS, FAC, unit, conv, convObj, sysSeg, area, areaSigned, perim, plen, centroid, inside, clipHalf, thiessen, idw, bbox, axis, chart, table, tableChange, parsePaste, model, ok, esc, num, trim, numField, readNum, msgCard, f1, tx };
+  ARM.hidro = { SYS, FAC, unit, conv, convObj, sysSeg, area, areaSigned, perim, plen, centroid, inside, clipHalf, thiessen, idw, delaunay, tin, bbox, axis, chart, table, tableChange, parsePaste, model, ok, esc, num, trim, numField, readNum, msgCard, f1, tx };
 })(window.ARM = window.ARM || {});

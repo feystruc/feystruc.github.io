@@ -39,7 +39,7 @@
     { id: 'hinfil', name: 'Infiltración', desc: 'Horton, Green-Ampt y tiempo de encharcamiento', area: 'hidro' },
     { id: 'habst', name: 'Abstracciones y escorrentía', desc: 'Índice φ y número de curva SCS', area: 'hidro' },
     { id: 'hhu', name: 'Hidrograma unitario', desc: 'Convolución, deducción, sintéticos y curva S', area: 'hidro' },
-    { id: 'hracional', name: 'Método racional', desc: 'Q = C·i·A con áreas compuestas', area: 'hidro' },
+    { id: 'hracional', name: 'Método racional', desc: 'Q = C·i·A: áreas compuestas y C = Us·Ts·Pt', area: 'hidro' },
   ];
   TOPICS.forEach(t => { if (!t.area) t.area = 'suelos'; });
   // los modos Suelos, Obras y Vías comparten esta interfaz; cada uno con sus temas

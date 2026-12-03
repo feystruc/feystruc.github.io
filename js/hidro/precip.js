@@ -1,7 +1,7 @@
 /* FEYStruc — modo Hidrología: precipitación media sobre una cuenca.
    Estaciones con coordenadas y lluvia registrada (se agregan con clic o en la tabla) y contorno de la cuenca (dibujado,
    escrito por coordenadas o traído de «Cuenca en planta»). Métodos: media aritmética (estaciones dentro de la cuenca),
-   polígonos de Thiessen (recortados a la cuenca) e isoyetas (interpolación por inverso de la distancia al cuadrado).
+   polígonos de Thiessen (recortados a la cuenca) e isoyetas (interpolación lineal sobre la red de triángulos que une las estaciones).
    También se pueden escribir directamente las áreas de Thiessen o las áreas entre isoyetas medidas en un mapa. */
 (function (ARM) {
   'use strict';
@@ -54,17 +54,20 @@
     const cells = H.thiessen(st, B);
     const rows = st.map((s, i) => ({ name: s.name, P: s.P, A: cells[i].length ? H.area(cells[i]) : 0, cell: cells[i], s })).map(r => Object.assign(r, { PA: r.P * r.A, w: r.A / A }));
     out.th = { rows, A, P: rows.reduce((a, r) => a + r.PA, 0) / A };
-    // isoyetas: malla con interpolación IDW, bandas entre isoyetas dentro de la cuenca
-    const bb = H.bbox(B), nx = 160, cell = Math.max(bb.x1 - bb.x0, bb.y1 - bb.y0) / nx, ny = Math.ceil((bb.y1 - bb.y0) / cell) + 1, mx = Math.ceil((bb.x1 - bb.x0) / cell) + 1;
+    // isoyetas: interpolación lineal sobre la red de triángulos que une las estaciones (como se trazan a mano),
+    // malla sobre la cuenca y las estaciones, y áreas entre isoyetas dentro de la cuenca
+    const fz = H.tin(st);
+    out.tris = fz.tris;
+    const bb = H.bbox(B.concat(st.map(s => [s.x, s.y]))), nx = 220, cell = Math.max(bb.x1 - bb.x0, bb.y1 - bb.y0) / nx, ny = Math.ceil((bb.y1 - bb.y0) / cell) + 1, mx = Math.ceil((bb.x1 - bb.x0) / cell) + 1;
     const Ps = st.map(s => s.P), lo = Math.min(...Ps), hi = Math.max(...Ps);
     const step = z.step > 0 ? z.step : niceStep((hi - lo) / 5 || 1);
     const grid = [];
-    for (let j = 0; j <= ny; j++) { const row = []; for (let i = 0; i <= mx; i++) row.push(H.idw(st, bb.x0 + i * cell, bb.y0 + j * cell)); grid.push(row); }
+    for (let j = 0; j <= ny; j++) { const row = []; for (let i = 0; i <= mx; i++) row.push(fz(bb.x0 + i * cell, bb.y0 + j * cell)); grid.push(row); }
     const bands = new Map();
     for (let j = 0; j < ny; j++) for (let i = 0; i < mx; i++) {
       const cx = bb.x0 + (i + 0.5) * cell, cy = bb.y0 + (j + 0.5) * cell;
       if (!H.inside([cx, cy], B)) continue;
-      const v = (grid[j][i] + grid[j][i + 1] + grid[j + 1][i] + grid[j + 1][i + 1]) / 4, k = Math.floor(v / step + 1e-9);
+      const v = (grid[j][i] + grid[j][i + 1] + grid[j + 1][i] + grid[j + 1][i + 1]) / 4, k0 = Math.floor(v / step + 1e-9), k = k0 * step >= hi - 1e-9 * step && k0 > 0 ? k0 - 1 : k0; // la lluvia máxima cierra la última franja
       if (!bands.has(k)) bands.set(k, { k, n: 0, sum: 0 });
       const b = bands.get(k); b.n++; b.sum += v;
     }
@@ -89,6 +92,19 @@
     return segs;
   }
 
+  /** punto para el rótulo del área de un polígono: su centroide si cae dentro de la celda y de la cuenca; si no, el
+      punto de la celda más alejado del borde de la cuenca */
+  function labelPt(r, B) {
+    const c = H.centroid(r.cell);
+    if (H.inside(c, r.cell) && H.inside(c, B)) return c;
+    const b = H.bbox(r.cell);
+    let best = null;
+    for (let j = 1; j < 12; j++) for (let i = 1; i < 12; i++) {
+      const p = [b.x0 + (b.x1 - b.x0) * i / 12, b.y0 + (b.y1 - b.y0) * j / 12];
+      if (H.inside(p, r.cell) && H.inside(p, B)) { const d = Math.hypot(p[0] - r.s.x, p[1] - r.s.y); if (!best || d < best.d) best = { p, d }; }
+    }
+    return best ? best.p : c;
+  }
   /* ---------- figura ---------- */
   let T = null, lastW = 800, lastH = 500, drag = null;
   function transform(W, Hh, pts) {
@@ -106,17 +122,21 @@
     let g = '';
     const B = z.basin;
     if (B.length >= 2) g += `<clipPath id="hpclip${forReport ? 'r' : ''}"><polygon points="${B.map(P2).join(' ')}"/></clipPath>`;
-    if (!R.errors.length && z.view === 'thiessen') R.th.rows.forEach((r, i) => { if (r.cell.length) g += `<polygon points="${r.cell.map(P2).join(' ')}" class="hp-cell c${i % 6}"/>`; });
+    const cid = `hpclip${forReport ? 'r' : ''}`;
+    // red de triángulos entre estaciones (líneas que se unen para trazar mediatrices e interpolar isoyetas)
+    const tri = !R.errors.length && z.view !== 'aritmetica' && R.tris ? R.tris.map(([a, b, c]) => `M${P2([R.st[a].x, R.st[a].y])}L${P2([R.st[b].x, R.st[b].y])}L${P2([R.st[c].x, R.st[c].y])}Z`).join('') : '';
+    if (!R.errors.length && z.view === 'thiessen') g += `<g clip-path="url(#${cid})">${R.th.rows.map((r, i) => (r.cell.length ? `<polygon points="${r.cell.map(P2).join(' ')}" class="hp-cell c${i % 6}"/>` : '')).join('')}</g>`;
+    if (tri) g += `<path d="${tri}" class="hp-tri"/>`;
     if (!R.errors.length && z.view === 'isoyetas') {
       let d = '';
       R.iso.levels.forEach(L => { isoSegs(R.iso, L).forEach(s => { d += `M${P2(s[0])}L${P2(s[1])}`; }); });
-      g += `<g clip-path="url(#hpclip${forReport ? 'r' : ''})"><path d="${d}" class="hp-iso"/></g>`;
+      g += `<path d="${d}" class="hp-iso out"/><g clip-path="url(#${cid})"><path d="${d}" class="hp-iso"/></g>`;
       // rótulos de isoyetas: en el punto medio de su recorrido dentro de la cuenca
       R.iso.levels.forEach(L => { const s = isoSegs(R.iso, L).filter(q => H.inside(q[0], B)); if (s.length) { const m = s[Math.floor(s.length / 2)][0]; g += H.tx(Tr.X(m[0]), Tr.Y(m[1]) - 3, trim(L, 3), 'hp-isol'); } });
     }
     if (B.length >= 2) g += `<polygon points="${B.map(P2).join(' ')}" class="hp-basin${B.length < 3 ? ' open' : ''}"/>`;
     if (z.tool === 'basin' && !forReport) B.forEach((p, i) => { g += `<circle cx="${f1(Tr.X(p[0]))}" cy="${f1(Tr.Y(p[1]))}" r="3.5" class="hp-bv" data-hbv="${i}"/>`; });
-    if (!R.errors.length && z.view === 'thiessen') R.th.rows.forEach((r, i) => { if (r.cell.length && r.A > R.A * 0.01) { const c = H.centroid(r.cell); g += H.tx(Tr.X(c[0]), Tr.Y(c[1]) + 16, `A = ${num(r.A, 2)}`, 'hp-al'); } });
+    if (!R.errors.length && z.view === 'thiessen') R.th.rows.forEach((r, i) => { if (r.cell.length && r.A > R.A * 0.01) { const c = labelPt(r, B); g += H.tx(Tr.X(c[0]), Tr.Y(c[1]) + 16, `A = ${num(r.A, 2)}`, 'hp-al'); } });
     z.stations.forEach((s, i) => {
       if (!ok(s.x) || !ok(s.y)) return;
       const inb = B.length >= 3 && H.inside([s.x, s.y], B);
@@ -273,7 +293,7 @@
     const tbl = (rows, A, lab) => `<div class="tblwrap"><table class="rtbl"><thead><tr><th>${lab}</th><th>P (${ud})</th><th>Área (${au})</th><th>P·A</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc(r.name)}</td><td>${trim(r.P, 3)}</td><td>${num(r.A, 3)}</td><td>${num(r.PA, 2)}</td></tr>`).join('')}<tr class="sum"><td>Total</td><td></td><td>${num(A, 3)}</td><td>${num(rows.reduce((a, r) => a + r.PA, 0), 2)}</td></tr></tbody></table></div>`;
     if (R.th) doc.steps.push({ title: 'Polígonos de Thiessen', html: `<p>${z.src === 'coords' ? 'Cada polígono reúne los puntos de la cuenca más cercanos a una estación; sus lados son las mediatrices entre estaciones vecinas, recortadas por el contorno de la cuenca.' : 'Áreas de los polígonos de Thiessen medidas en el mapa.'} La lluvia media pondera la lluvia de cada estación por su área:</p>` + tbl(R.th.rows, R.th.A, 'Estación') +
       F.eqLine('P̄ =', `ΣA<sub>i</sub>P<sub>i</sub> / A = ${num(R.th.rows.reduce((a, r) => a + r.PA, 0), 2)} / ${num(R.th.A, 3)} = <b>${num(R.th.P, 2)} ${ud}</b>`, '') });
-    if (R.iso) doc.steps.push({ title: 'Isoyetas', html: `<p>${z.src === 'coords' ? `Las isoyetas (cada ${trim(R.iso.step, 3)} ${ud}) se trazan interpolando la lluvia de las estaciones con el inverso de la distancia al cuadrado. Se mide el área de la cuenca entre cada par de isoyetas y se multiplica por la lluvia media de esa franja (el promedio de sus dos isoyetas; en las franjas extremas, el promedio de la franja).` : 'Áreas entre isoyetas medidas en el mapa; la lluvia de cada franja es el promedio de sus dos isoyetas (estimada en las franjas extremas).'}</p>` + tbl(R.iso.rows, R.iso.A, 'Entre isoyetas') +
+    if (R.iso) doc.steps.push({ title: 'Isoyetas', html: `<p>${z.src === 'coords' ? `Las isoyetas (cada ${trim(R.iso.step, 3)} ${ud}) se trazan uniendo las estaciones vecinas con una red de triángulos e interpolando linealmente la lluvia sobre cada lado, como se hace a mano; fuera de la red se prolonga el valor de su borde. Se mide el área de la cuenca entre cada par de isoyetas y se multiplica por la lluvia media de esa franja (el promedio de sus dos isoyetas; en las franjas extremas, el promedio de la franja).` : 'Áreas entre isoyetas medidas en el mapa; la lluvia de cada franja es el promedio de sus dos isoyetas (estimada en las franjas extremas).'}</p>` + tbl(R.iso.rows, R.iso.A, 'Entre isoyetas') +
       F.eqLine('P̄ =', `ΣA<sub>j</sub>P<sub>j</sub> / A = ${num(R.iso.rows.reduce((a, r) => a + r.PA, 0), 2)} / ${num(R.iso.A, 3)} = <b>${num(R.iso.P, 2)} ${ud}</b>`, '') });
     return doc;
   }

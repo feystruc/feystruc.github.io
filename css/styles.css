@@ -1005,6 +1005,8 @@ body.area-vias #unitSelect, body.area-vias #btnUnits, body.area-hidro #unitSelec
 .hyfig .hp-cell.c0 { fill: rgba(59,130,246,.16); } .hyfig .hp-cell.c1 { fill: rgba(34,197,94,.16); } .hyfig .hp-cell.c2 { fill: rgba(245,158,11,.18); }
 .hyfig .hp-cell.c3 { fill: rgba(168,85,247,.16); } .hyfig .hp-cell.c4 { fill: rgba(239,68,68,.14); } .hyfig .hp-cell.c5 { fill: rgba(20,184,166,.16); }
 .hyfig .hp-iso { fill: none; stroke: #2563eb; stroke-width: 1.6; }
+.hyfig .hp-iso.out { stroke-width: 1; opacity: 0.3; }
+.hyfig .hp-tri { fill: none; stroke: #94a3b8; stroke-width: 0.9; stroke-dasharray: 2 3; }
 .hyfig .hp-isol { font-size: 11px; font-weight: 700; fill: #2563eb; text-anchor: middle; paint-order: stroke; stroke: var(--canvas); stroke-width: 3px; }
 .hyfig .hp-bv { fill: var(--canvas); stroke: var(--text); stroke-width: 1.4; cursor: move; }
 .hyfig .hp-al { font-size: 11px; fill: var(--muted); text-anchor: middle; paint-order: stroke; stroke: var(--canvas); stroke-width: 3px; }
@@ -1182,3 +1184,5 @@ body.area-vias #unitSelect, body.area-vias #btnUnits, body.area-hidro #unitSelec
 .soilfig .pg-set { font-size: 9.5px; fill: var(--text); }
 .pg-wrap { position: absolute; inset: 0; overflow: auto; }
 .pg-wrap svg { display: block; position: static !important; }
+
+.rz-zone { border: 1px solid var(--line, #d5dceb); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
