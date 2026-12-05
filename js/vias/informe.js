@@ -37,8 +37,8 @@
       const tr = o ? o.ida.tr : [];
       const gmax = tr.reduce((a, t) => Math.max(a, Math.abs(t.p)), 0);
       const real = fa.curves.filter(cv => !cv.none);
-      const st = P.steps ? P.steps(r, z) : { on: false, n3: 0, nOver: 0, rows: [] };
-      const stepOk = !st.on || (st.n3 === 0 && (z.aMode === 'libre' || st.nOver === 0));
+      const st = P.steps ? P.steps(r, z) : { on: false, n3: 0, nOver: 0, nBad: 0, rows: [] };
+      const stepOk = !st.on || (st.n3 === 0 && !(st.nBad > 0));
       items.push({ r, ri, fa, o, obl, st, stepOk, oblOk: obl.every(q => q.ok), nObl: obl.filter(q => q.ok).length, cross, gmax,
         hasGrade: !!o && tr.length > 0, gradeOk: z.prec == null || !o || gmax <= z.prec / 100 + 1e-9,
         issues: P.issues(r), geomOk: fa.ok && real.length === fa.curves.length && !P.issues(r).errors.length, noR: fa.curves.some(cv => cv.none && cv.D > 1e-6), x0m: o ? (o.ida.x0 + o.vuelta.x0) / 2 : null,
@@ -75,8 +75,8 @@
     }
     // 3. de curva en curva
     if (b.st && b.st.on) {
-      const desc = it => [it.st.n3 ? `${it.st.n3} tramo(s) pasan dos o más cotas` : '', it.st.nOver ? `${it.st.nOver} tramo(s) superan la abertura del compás` : ''].filter(Boolean).join(' y ');
-      if (b.stepOk) out.pros.push(`Va de cota en cota: ningún tramo pasa dos o más cotas${b.st.nOver ? `; ${b.st.nOver} tramo(s) usan una abertura mayor que la establecida (pendiente menor)` : ' y todos respetan la abertura del compás'}.`);
+      const desc = it => [it.st.n3 ? `${it.st.n3} tramo(s) pasan dos o más cotas` : '', it.st.nBad ? `${it.st.nBad} tramo(s) no usan ni la x calculada ni una x nueva elegida` : ''].filter(Boolean).join(' y ');
+      if (b.stepOk) out.pros.push(`Va de cota en cota: ningún tramo pasa dos o más cotas${b.st.nOver ? `; ${b.st.nOver} tramo(s) usan una x nueva (pendiente distinta de la de diseño) y los demás la x calculada` : ' y todos usan la x calculada'}.`);
       else out.cons.push(`${desc(b)}: el trazado va de cota en cota; agrega vértices intermedios (ninguna ruta lo cumple).`);
       others.filter(o => o.st && o.st.on && !o.stepOk).forEach(o => out.pros.push(`En ${nm(o)} ${desc(o)}.`));
     }
@@ -107,7 +107,7 @@
     });
     return out;
   }
-  const CRIT = 'Criterios, en este orden: 1) pasa por más puntos obligados (idealmente todos); 2) cumple la pendiente recomendada; 3) va de cota en cota: ningún tramo pasa dos o más cotas ni supera la abertura del compás; 4) trazado válido: no se cruza, cada curva de nivel tiene como máximo dos puntos y sus curvas caben entre los vértices; 5) menor longitud resistente de Bruce (promedio de ida y vuelta); 6) menos cruces de río; 7) menor longitud terminada.';
+  const CRIT = 'Criterios, en este orden: 1) pasa por más puntos obligados (idealmente todos); 2) cumple la pendiente recomendada; 3) va de cota en cota: ningún tramo pasa dos o más cotas y cada tramo mide la x calculada o una x nueva elegida; 4) trazado válido: no se cruza, cada curva de nivel tiene como máximo dos puntos y sus curvas caben entre los vértices; 5) menor longitud resistente de Bruce (promedio de ida y vuelta); 6) menos cruces de río; 7) menor longitud terminada.';
 
   /* ---------- dibujo del plano ---------- */
   function contentBox(it, z, withOthers, ev) {
@@ -410,7 +410,7 @@
     const z = ev.z, hasObl = (z.obl || []).length > 0, hasG = z.prec != null && ev.items.some(it => it.hasGrade), hasB = ev.items.some(it => ok(it.x0m)), hasS = ev.items.some(it => it.st && it.st.on);
     const mk = (c, t) => `<td class="${c ? 'okv' : 'badv'}">${t}</td>`;
     return `<div class="tblwrap"><table class="rtbl soil-res vr-crit"><tr><th>Ruta</th>${hasObl ? '<th>Obligados</th>' : ''}${hasG ? '<th>Pend. máx.</th>' : ''}${hasS ? '<th>Cota en cota</th>' : ''}<th>Curvas</th>${hasB ? '<th>x<sub>0</sub> ida</th><th>x<sub>0</sub> vuelta</th>' : ''}<th>Ríos</th><th>L con curvas</th></tr>
-      ${ev.ranked.map(it => `<tr class="${it === ev.best ? 'best' : ''}"><td><b>${esc(it.r.name)}</b>${it === ev.best && ev.items.length > 1 ? ' ★' : ''}</td>${hasObl ? mk(it.oblOk, `${it.nObl}/${it.obl.length}`) : ''}${hasG ? (it.hasGrade ? mk(it.gradeOk, trim(it.gmax * 100, 2) + ' %') : '<td>—</td>') : ''}${hasS ? mk(it.stepOk, it.stepOk ? '✓' : `✗ ${it.st.n3 + (z.aMode === 'libre' ? 0 : it.st.nOver)}`) : ''}${mk(it.geomOk, `${it.nCurves}${it.geomOk ? ' ✓' : ' ✗'}`)}${hasB ? (it.o ? `<td>${num(it.o.ida.x0, 0)}</td><td>${num(it.o.vuelta.x0, 0)}</td>` : '<td>—</td><td>—</td>') : ''}<td>${it.cross.length}</td><td>${num(it.Lfin, 2)}</td></tr>`).join('')}</table></div>`;
+      ${ev.ranked.map(it => `<tr class="${it === ev.best ? 'best' : ''}"><td><b>${esc(it.r.name)}</b>${it === ev.best && ev.items.length > 1 ? ' ★' : ''}</td>${hasObl ? mk(it.oblOk, `${it.nObl}/${it.obl.length}`) : ''}${hasG ? (it.hasGrade ? mk(it.gradeOk, trim(it.gmax * 100, 2) + ' %') : '<td>—</td>') : ''}${hasS ? mk(it.stepOk, it.stepOk ? '✓' : `✗ ${it.st.n3 + (it.st.nBad || 0)}`) : ''}${mk(it.geomOk, `${it.nCurves}${it.geomOk ? ' ✓' : ' ✗'}`)}${hasB ? (it.o ? `<td>${num(it.o.ida.x0, 0)}</td><td>${num(it.o.vuelta.x0, 0)}</td>` : '<td>—</td><td>—</td>') : ''}<td>${it.cross.length}</td><td>${num(it.Lfin, 2)}</td></tr>`).join('')}</table></div>`;
   }
   function panel(z) {
     const ev = evaluate(), rp = rep(z), P = PL();
