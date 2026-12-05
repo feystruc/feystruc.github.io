@@ -37,12 +37,14 @@
       const tr = o ? o.ida.tr : [];
       const gmax = tr.reduce((a, t) => Math.max(a, Math.abs(t.p)), 0);
       const real = fa.curves.filter(cv => !cv.none);
-      items.push({ r, ri, fa, o, obl, oblOk: obl.every(q => q.ok), nObl: obl.filter(q => q.ok).length, cross, gmax,
+      const st = P.steps ? P.steps(r, z) : { on: false, n3: 0, nOver: 0, rows: [] };
+      const stepOk = !st.on || (st.n3 === 0 && (z.aMode === 'libre' || st.nOver === 0));
+      items.push({ r, ri, fa, o, obl, st, stepOk, oblOk: obl.every(q => q.ok), nObl: obl.filter(q => q.ok).length, cross, gmax,
         hasGrade: !!o && tr.length > 0, gradeOk: z.prec == null || !o || gmax <= z.prec / 100 + 1e-9,
         issues: P.issues(r), geomOk: fa.ok && real.length === fa.curves.length && !P.issues(r).errors.length, noR: fa.curves.some(cv => cv.none && cv.D > 1e-6), x0m: o ? (o.ida.x0 + o.vuelta.x0) / 2 : null,
         Lfin: fa.Lfin, nCurves: real.length, Rmin: real.length ? Math.min(...real.map(cv => cv.R)) : null });
     });
-    const key = it => [it.obl.length - it.nObl, it.gradeOk ? 0 : 1, it.geomOk ? 0 : 1, ok(it.x0m) ? it.x0m : Infinity, it.cross.length, it.Lfin];
+    const key = it => [it.obl.length - it.nObl, it.gradeOk ? 0 : 1, it.stepOk ? 0 : 1, it.geomOk ? 0 : 1, ok(it.x0m) ? it.x0m : Infinity, it.cross.length, it.Lfin];
     const ranked = items.slice().sort((a, b) => { const ka = key(a), kb = key(b); for (let i = 0; i < ka.length; i++) if (Math.abs(ka[i] - kb[i]) > 1e-9) return ka[i] - kb[i]; return 0; });
     return { R, z, items, ranked, best: ranked[0] || null };
   }
@@ -71,12 +73,19 @@
       else out.cons.push(`Su tramo más fuerte tiene ${trim(b.gmax * 100, 2)} %, más que la pendiente recomendada de ${trim(z.prec, 2)} %.`);
       others.filter(o => o.hasGrade && !o.gradeOk).forEach(o => out.pros.push(`${nm(o)} llega a ${trim(o.gmax * 100, 2)} % de pendiente, por encima de la recomendada.`));
     }
-    // 3. curvas
+    // 3. de curva en curva
+    if (b.st && b.st.on) {
+      const desc = it => [it.st.n3 ? `${it.st.n3} tramo(s) saltan tres curvas o más` : '', it.st.nOver ? `${it.st.nOver} tramo(s) superan la abertura del compás` : ''].filter(Boolean).join(' y ');
+      if (b.stepOk) out.pros.push(`Va de curva en curva: ningún tramo salta tres curvas o más${b.st.nOver ? `; ${b.st.nOver} tramo(s) usan una abertura mayor que la establecida (pendiente menor)` : ' y todos respetan la abertura del compás'}.`);
+      else out.cons.push(`${desc(b)}: en el terreno la línea va de curva en curva; agrega vértices intermedios (ninguna ruta lo cumple).`);
+      others.filter(o => o.st && o.st.on && !o.stepOk).forEach(o => out.pros.push(`En ${nm(o)} ${desc(o)}.`));
+    }
+    // 4. curvas
     if (b.geomOk) out.pros.push(`Todas sus curvas caben entre los vértices (entretangencias ≥ 0)${b.Rmin ? `; radio mínimo ${trim(b.Rmin, 2)} m` : ''}.`);
     else if (b.issues.errors.length) out.cons.push(b.issues.cross.length ? 'La ruta se cruza a sí misma: corrige el trazado.' : 'Una curva de nivel tiene más de dos puntos de la ruta: corrige el trazado.');
     else out.cons.push(b.noR ?'Hay vértices sin radio: completa los radios de la tabla de la ruta terminada.' : 'En algún tramo las tangentes de dos curvas se traslapan: reduce los radios.');
     others.filter(o => !o.geomOk).forEach(o => out.pros.push(`En ${nm(o)} ${o.issues.cross.length ? 'la ruta se cruza a sí misma' : o.issues.levels.length ? 'una curva de nivel tiene más de dos puntos de la ruta' : o.noR ?'faltan radios en algunos vértices' : 'las tangentes de dos curvas se traslapan'}.`));
-    // 4. Bruce
+    // 5. Bruce
     if (ok(b.x0m)) {
       others.filter(o => ok(o.x0m)).forEach(o => {
         const ida = b.o.ida.x0 <= o.o.ida.x0, vta = b.o.vuelta.x0 <= o.o.vuelta.x0;
@@ -86,19 +95,19 @@
         else out.cons.push(`Frente a ${nm(o)} gana en ${ida ? 'ida' : 'vuelta'} y pierde en ${ida ? 'vuelta' : 'ida'} con el método de Bruce (${t}).`);
       });
     }
-    // 5. ríos
+    // 6. ríos
     others.forEach(o => {
       if (b.cross.length < o.cross.length) out.pros.push(`Cruza ${b.cross.length ? b.cross.length + ' río(s)' : 'ningún río'}; ${nm(o)} cruza ${o.cross.length} (${[...new Set(o.cross.map(c => esc(c.river)))].join(', ')}): cada cruce es un puente u obra de drenaje.`);
       else if (b.cross.length > o.cross.length) out.cons.push(`Cruza ${b.cross.length} río(s) y ${nm(o)} ${o.cross.length || 'ninguno'}.`);
     });
-    // 6. longitud
+    // 7. longitud
     others.forEach(o => {
       if (b.Lfin > o.Lfin + 0.01) out.cons.push(`Es más larga que ${nm(o)} (${num(b.Lfin, 2)} m frente a ${num(o.Lfin, 2)} m de ruta terminada).`);
       else out.pros.push(`Es más corta que ${nm(o)} (${num(b.Lfin, 2)} m frente a ${num(o.Lfin, 2)} m de ruta terminada).`);
     });
     return out;
   }
-  const CRIT = 'Criterios, en este orden: 1) pasa por más puntos obligados (idealmente todos); 2) cumple la pendiente recomendada; 3) trazado válido: no se cruza, cada curva de nivel tiene como máximo dos puntos y sus curvas caben entre los vértices; 4) menor longitud resistente de Bruce (promedio de ida y vuelta); 5) menos cruces de río; 6) menor longitud terminada.';
+  const CRIT = 'Criterios, en este orden: 1) pasa por más puntos obligados (idealmente todos); 2) cumple la pendiente recomendada; 3) va de curva en curva: ningún tramo salta tres curvas o más ni supera la abertura del compás; 4) trazado válido: no se cruza, cada curva de nivel tiene como máximo dos puntos y sus curvas caben entre los vértices; 5) menor longitud resistente de Bruce (promedio de ida y vuelta); 6) menos cruces de río; 7) menor longitud terminada.';
 
   /* ---------- dibujo del plano ---------- */
   function contentBox(it, z, withOthers, ev) {
@@ -398,10 +407,10 @@
 
   /* ---------- panel ---------- */
   function criteriaTable(ev) {
-    const z = ev.z, hasObl = (z.obl || []).length > 0, hasG = z.prec != null && ev.items.some(it => it.hasGrade), hasB = ev.items.some(it => ok(it.x0m));
+    const z = ev.z, hasObl = (z.obl || []).length > 0, hasG = z.prec != null && ev.items.some(it => it.hasGrade), hasB = ev.items.some(it => ok(it.x0m)), hasS = ev.items.some(it => it.st && it.st.on);
     const mk = (c, t) => `<td class="${c ? 'okv' : 'badv'}">${t}</td>`;
-    return `<div class="tblwrap"><table class="rtbl soil-res vr-crit"><tr><th>Ruta</th>${hasObl ? '<th>Obligados</th>' : ''}${hasG ? '<th>Pend. máx.</th>' : ''}<th>Curvas</th>${hasB ? '<th>x<sub>0</sub> ida</th><th>x<sub>0</sub> vuelta</th>' : ''}<th>Ríos</th><th>L con curvas</th></tr>
-      ${ev.ranked.map(it => `<tr class="${it === ev.best ? 'best' : ''}"><td><b>${esc(it.r.name)}</b>${it === ev.best && ev.items.length > 1 ? ' ★' : ''}</td>${hasObl ? mk(it.oblOk, `${it.nObl}/${it.obl.length}`) : ''}${hasG ? (it.hasGrade ? mk(it.gradeOk, trim(it.gmax * 100, 2) + ' %') : '<td>—</td>') : ''}${mk(it.geomOk, `${it.nCurves}${it.geomOk ? ' ✓' : ' ✗'}`)}${hasB ? (it.o ? `<td>${num(it.o.ida.x0, 0)}</td><td>${num(it.o.vuelta.x0, 0)}</td>` : '<td>—</td><td>—</td>') : ''}<td>${it.cross.length}</td><td>${num(it.Lfin, 2)}</td></tr>`).join('')}</table></div>`;
+    return `<div class="tblwrap"><table class="rtbl soil-res vr-crit"><tr><th>Ruta</th>${hasObl ? '<th>Obligados</th>' : ''}${hasG ? '<th>Pend. máx.</th>' : ''}${hasS ? '<th>Curva en curva</th>' : ''}<th>Curvas</th>${hasB ? '<th>x<sub>0</sub> ida</th><th>x<sub>0</sub> vuelta</th>' : ''}<th>Ríos</th><th>L con curvas</th></tr>
+      ${ev.ranked.map(it => `<tr class="${it === ev.best ? 'best' : ''}"><td><b>${esc(it.r.name)}</b>${it === ev.best && ev.items.length > 1 ? ' ★' : ''}</td>${hasObl ? mk(it.oblOk, `${it.nObl}/${it.obl.length}`) : ''}${hasG ? (it.hasGrade ? mk(it.gradeOk, trim(it.gmax * 100, 2) + ' %') : '<td>—</td>') : ''}${hasS ? mk(it.stepOk, it.stepOk ? '✓' : `✗ ${it.st.n3 + (z.aMode === 'libre' ? 0 : it.st.nOver)}`) : ''}${mk(it.geomOk, `${it.nCurves}${it.geomOk ? ' ✓' : ' ✗'}`)}${hasB ? (it.o ? `<td>${num(it.o.ida.x0, 0)}</td><td>${num(it.o.vuelta.x0, 0)}</td>` : '<td>—</td><td>—</td>') : ''}<td>${it.cross.length}</td><td>${num(it.Lfin, 2)}</td></tr>`).join('')}</table></div>`;
   }
   function panel(z) {
     const ev = evaluate(), rp = rep(z), P = PL();
@@ -488,5 +497,5 @@
     return doc;
   }
 
-  ARM.viasInforme = { figure, panel, change, click, evaluate, build, reset: () => { sel = null; shownKey = ''; view.ready = false; } };
+  ARM.viasInforme = { figure, panel, change, click, evaluate, reasons, criteriaTable, CRIT, build, reset: () => { sel = null; shownKey = ''; view.ready = false; } };
 })(window.ARM = window.ARM || {});

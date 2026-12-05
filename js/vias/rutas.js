@@ -225,8 +225,35 @@
         ${R.routes.map(o => `<tr><td><b>${esc(o.r.name)}</b></td><td>${num(o.ida.L, 0)}</td><td>${num(o.ida.sum, 1)}</td><td class="${R.bestIda === o ? 'okv' : ''}"><b>${num(o.ida.x0, 0)}</b></td><td>${num(o.vuelta.sum, 1)}</td><td class="${R.bestVuelta === o ? 'okv' : ''}"><b>${num(o.vuelta.x0, 0)}</b></td>${anyCk ? (o.ck ? `<td>${o.ck.cross.length}</td><td class="${o.ck.obl.every(q => q.ok) ? 'okv' : 'badv'}">${o.ck.obl.filter(q => q.ok).length}/${o.ck.obl.length}</td>` : '<td>—</td><td>—</td>') : ''}</tr>`).join('')}
         </table></div>${R.routes.length > 1 ? `<p class="rnote">En verde, la ruta de menor longitud resistente en cada sentido.</p>` : ''}${anyCk ? `<p class="rnote">Ríos: cruces de la ruta con los ríos (cada uno exige un puente o una obra de drenaje). Obligados: puntos obligados por los que pasa la ruta (a menos de ${trim(z.tol || 10, 1)} m).</p>` : ''}
         <button class="btn primary block" data-act="report">Ver paso a paso</button></div>`;
+      x += bestCard(z, R);
     }
     return x;
+  }
+  /** ruta más favorable: con rutas trazadas en planta, la evaluación completa del informe final (puntos obligados,
+      pendiente, de curva en curva, trazado válido, Bruce, ríos y longitud); si no, Bruce y la pendiente recomendada */
+  function bestCard(z, R) {
+    const I = ARM.viasInforme, ev = I && I.evaluate();
+    if (ev && ev.items.length > 1 && ev.best) {
+      const b = ev.best, rs = I.reasons(ev), act = (z.active || 0) === b.ri;
+      return `<div class="card"><h3>Ruta más favorable <small>y por qué</small></h3><p class="rvals">Se recomienda <b>${esc(b.r.name)}</b>.</p>${I.criteriaTable(ev)}
+        ${rs.pros.length ? `<h4 class="nf-h">A favor</h4><ul class="rlist vr-pros">${rs.pros.map(t => `<li>${t}</li>`).join('')}</ul>` : ''}
+        ${rs.cons.length ? `<h4 class="nf-h">A tener en cuenta</h4><ul class="rlist vr-cons">${rs.cons.map(t => `<li>${t}</li>`).join('')}</ul>` : ''}
+        <p class="rnote">${I.CRIT}</p>
+        ${act ? `<p class="rnote okv">✓ Las curvas y los parámetros (Ruta terminada e Informe final) se sacan de esta ruta.</p>` : `<button class="btn primary block" data-act="vruse" data-ri="${b.ri}">Sacar las curvas y los parámetros de «${esc(b.r.name)}»</button>`}
+        <button class="btn block" data-act="vrinf">Ver el informe final con sus curvas</button></div>`;
+    }
+    if (R.routes.length < 2) return '';
+    const okG = o => z.prec == null || o.ida.tr.every(t => Math.abs(t.p) <= z.prec / 100 + 1e-9);
+    const gmax = o => Math.max(...o.ida.tr.map(t => Math.abs(t.p))) * 100, x0 = o => (o.ida.x0 + o.vuelta.x0) / 2;
+    const rk = R.routes.slice().sort((a, b) => (okG(a) ? 0 : 1) - (okG(b) ? 0 : 1) || x0(a) - x0(b)), b = rk[0];
+    const why = [];
+    if (z.prec != null) why.push(okG(b) ? `Su pendiente máxima (${num(gmax(b), 2)} %) no pasa de la recomendada (${trim(z.prec, 2)} %).` : `Ninguna ruta cumple la pendiente recomendada de ${trim(z.prec, 2)} %; esta llega a ${num(gmax(b), 2)} %.`);
+    rk.slice(1).forEach(o => {
+      if (z.prec != null && okG(b) && !okG(o)) why.push(`«${esc(o.r.name)}» llega a ${num(gmax(o), 2)} %, más que la recomendada.`);
+      why.push(`Longitud resistente (Bruce, promedio de ida y vuelta): ${num(x0(b), 0)} m frente a ${num(x0(o), 0)} m de «${esc(o.r.name)}»${x0(b) <= x0(o) ? '' : ' (es mayor, pero la otra no cumple la pendiente)'}.`);
+    });
+    return `<div class="card"><h3>Ruta más favorable <small>y por qué</small></h3><p class="rvals">Se recomienda <b>${esc(b.r.name)}</b>.</p><ul class="rlist vr-pros">${why.map(t => `<li>${t}</li>`).join('')}</ul>
+      <p class="rnote">Criterios: 1) cumple la pendiente recomendada; 2) menor longitud resistente x<sub>0</sub> = x + k·Σy (promedio de ida y vuelta). Para sacarle las curvas, traza las rutas en «Planta (plano)».</p></div>`;
   }
   function change(t) {
     const z = model(), k = t.dataset.k;
@@ -259,6 +286,8 @@
     switch (act) {
       case 'addp': { const r = z.routes[+b.dataset.r], last = r.pts[r.pts.length - 1]; r.pts.push(pt(String.fromCharCode(65 + r.pts.length), null, null)); void last; return true; }
       case 'delp': z.routes[+b.dataset.r].pts.splice(+b.dataset.i, 1); return true;
+      case 'vruse': { const ri = +b.dataset.ri; z.active = ri; z.rep = z.rep || {}; z.rep.route = 'auto'; z.fin = z.fin || {}; z.fin.on = true; ARM.app.toast(`Las curvas y los parámetros se sacan ahora de «${z.routes[ri].name}».`); return true; }
+      case 'vrinf': z.view = 'informe'; if (ARM.viasPlanta) ARM.viasPlanta.resetView(); return true;
       case 'addr': z.routes.push({ name: 'Ruta ' + (z.routes.length + 1), pts: [pt('A', null, null), pt('B', null, null)] }); return true;
       case 'delr': z.routes.splice(+b.dataset.i, 1); return true;
       case 'report': ARM.report.openDoc(build); return false;
