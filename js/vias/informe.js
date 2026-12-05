@@ -75,9 +75,9 @@
     }
     // 3. de curva en curva
     if (b.st && b.st.on) {
-      const desc = it => [it.st.n3 ? `${it.st.n3} tramo(s) saltan tres curvas o más` : '', it.st.nOver ? `${it.st.nOver} tramo(s) superan la abertura del compás` : ''].filter(Boolean).join(' y ');
-      if (b.stepOk) out.pros.push(`Va de curva en curva: ningún tramo salta tres curvas o más${b.st.nOver ? `; ${b.st.nOver} tramo(s) usan una abertura mayor que la establecida (pendiente menor)` : ' y todos respetan la abertura del compás'}.`);
-      else out.cons.push(`${desc(b)}: en el terreno la línea va de curva en curva; agrega vértices intermedios (ninguna ruta lo cumple).`);
+      const desc = it => [it.st.n3 ? `${it.st.n3} tramo(s) pasan dos o más cotas` : '', it.st.nOver ? `${it.st.nOver} tramo(s) superan la abertura del compás` : ''].filter(Boolean).join(' y ');
+      if (b.stepOk) out.pros.push(`Va de cota en cota: ningún tramo pasa dos o más cotas${b.st.nOver ? `; ${b.st.nOver} tramo(s) usan una abertura mayor que la establecida (pendiente menor)` : ' y todos respetan la abertura del compás'}.`);
+      else out.cons.push(`${desc(b)}: el trazado va de cota en cota; agrega vértices intermedios (ninguna ruta lo cumple).`);
       others.filter(o => o.st && o.st.on && !o.stepOk).forEach(o => out.pros.push(`En ${nm(o)} ${desc(o)}.`));
     }
     // 4. curvas
@@ -107,7 +107,7 @@
     });
     return out;
   }
-  const CRIT = 'Criterios, en este orden: 1) pasa por más puntos obligados (idealmente todos); 2) cumple la pendiente recomendada; 3) va de curva en curva: ningún tramo salta tres curvas o más ni supera la abertura del compás; 4) trazado válido: no se cruza, cada curva de nivel tiene como máximo dos puntos y sus curvas caben entre los vértices; 5) menor longitud resistente de Bruce (promedio de ida y vuelta); 6) menos cruces de río; 7) menor longitud terminada.';
+  const CRIT = 'Criterios, en este orden: 1) pasa por más puntos obligados (idealmente todos); 2) cumple la pendiente recomendada; 3) va de cota en cota: ningún tramo pasa dos o más cotas ni supera la abertura del compás; 4) trazado válido: no se cruza, cada curva de nivel tiene como máximo dos puntos y sus curvas caben entre los vértices; 5) menor longitud resistente de Bruce (promedio de ida y vuelta); 6) menos cruces de río; 7) menor longitud terminada.';
 
   /* ---------- dibujo del plano ---------- */
   function contentBox(it, z, withOthers, ev) {
@@ -409,7 +409,7 @@
   function criteriaTable(ev) {
     const z = ev.z, hasObl = (z.obl || []).length > 0, hasG = z.prec != null && ev.items.some(it => it.hasGrade), hasB = ev.items.some(it => ok(it.x0m)), hasS = ev.items.some(it => it.st && it.st.on);
     const mk = (c, t) => `<td class="${c ? 'okv' : 'badv'}">${t}</td>`;
-    return `<div class="tblwrap"><table class="rtbl soil-res vr-crit"><tr><th>Ruta</th>${hasObl ? '<th>Obligados</th>' : ''}${hasG ? '<th>Pend. máx.</th>' : ''}${hasS ? '<th>Curva en curva</th>' : ''}<th>Curvas</th>${hasB ? '<th>x<sub>0</sub> ida</th><th>x<sub>0</sub> vuelta</th>' : ''}<th>Ríos</th><th>L con curvas</th></tr>
+    return `<div class="tblwrap"><table class="rtbl soil-res vr-crit"><tr><th>Ruta</th>${hasObl ? '<th>Obligados</th>' : ''}${hasG ? '<th>Pend. máx.</th>' : ''}${hasS ? '<th>Cota en cota</th>' : ''}<th>Curvas</th>${hasB ? '<th>x<sub>0</sub> ida</th><th>x<sub>0</sub> vuelta</th>' : ''}<th>Ríos</th><th>L con curvas</th></tr>
       ${ev.ranked.map(it => `<tr class="${it === ev.best ? 'best' : ''}"><td><b>${esc(it.r.name)}</b>${it === ev.best && ev.items.length > 1 ? ' ★' : ''}</td>${hasObl ? mk(it.oblOk, `${it.nObl}/${it.obl.length}`) : ''}${hasG ? (it.hasGrade ? mk(it.gradeOk, trim(it.gmax * 100, 2) + ' %') : '<td>—</td>') : ''}${hasS ? mk(it.stepOk, it.stepOk ? '✓' : `✗ ${it.st.n3 + (z.aMode === 'libre' ? 0 : it.st.nOver)}`) : ''}${mk(it.geomOk, `${it.nCurves}${it.geomOk ? ' ✓' : ' ✗'}`)}${hasB ? (it.o ? `<td>${num(it.o.ida.x0, 0)}</td><td>${num(it.o.vuelta.x0, 0)}</td>` : '<td>—</td><td>—</td>') : ''}<td>${it.cross.length}</td><td>${num(it.Lfin, 2)}</td></tr>`).join('')}</table></div>`;
   }
   function panel(z) {

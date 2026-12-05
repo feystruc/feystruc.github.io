@@ -190,15 +190,16 @@
       if (best >= 0 && bd <= tol) got[best].push({ v: t.v, d: bd });
     });
     let n = 0;
-    lines.forEach((l, i) => { if (got[i].length) { got[i].sort((a, b) => a.d - b.d); l.z = got[i][0].v; n++; } else l.z = null; });
+    lines.forEach((l, i) => { if (got[i].length) { got[i].sort((a, b) => a.d - b.d); l.z = got[i][0].v; l.lab = true; n++; } else l.z = null; });
     return n;
   }
   /** curvas en metros a partir de lo leído (unidades del dibujo × escala del papel) y capas activas */
   function buildCn() {
     const D = cn.dxf, f = D.u * (D.E || 1), off = new Set(D.off || []);
-    let lines = D.all.filter(l => !off.has(l.layer)).map(l => ({ z: l.z, pts: l.pts.map(p => [p[0] * f, p[1] * f]), layer: l.layer }));
+    let lines = D.all.filter(l => !off.has(l.layer)).map(l => ({ z: l.z, src: l.z != null, lab: l.lab, pts: l.pts.map(p => [p[0] * f, p[1] * f]), layer: l.layer }));
+    cn.txt = (D.txt || []).filter(t => !off.has(t.layer)).map(t => ({ x: t.x * f, y: t.y * f, t: t.t, h: (t.h || 0) * f }));
     const total = lines.reduce((s, l) => s + l.pts.length, 0), step = Math.max(1, Math.ceil(total / 60000));
-    if (step > 1) lines = lines.map(l => ({ z: l.z, layer: l.layer, pts: l.pts.filter((p, i) => i % step === 0 || i === l.pts.length - 1) }));
+    if (step > 1) lines = lines.map(l => ({ z: l.z, src: l.src, lab: l.lab, layer: l.layer, pts: l.pts.filter((p, i) => i % step === 0 || i === l.pts.length - 1) }));
     // curvas intermedias sin número: se reconocen por su forma y su cota se deduce contando curvas entre las índice
     lines.forEach(l => { l.cont = l.z != null || contLike(l.pts); });
     const ix = segIndex(lines);
@@ -251,8 +252,8 @@
   function inferZ(lines, ix) {
     const C = lines.map((l, i) => i).filter(i => lines[i].cont);
     let E = 0, n = 0;
-    const NICE = [0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50, 100];
-    for (let pass = 0; pass < 6; pass++) {
+    const r3 = v => Math.round(v * 1000) / 1000;
+    for (let pass = 0; pass < 8; pass++) {
       const known = C.filter(i => lines[i].z != null), unk = C.filter(i => lines[i].z == null);
       if (!known.length || !unk.length) break;
       const res = [];
@@ -267,25 +268,45 @@
         if (b && cb != null && lines[b.j].z !== za) res.push({ i, two: true, za, zb: lines[b.j].z, ca, cb });
         else { const f = near.find(o => lines[o.j].z !== za); if (f) res.push({ i, two: false, za, sg: Math.sign(za - lines[f.j].z), ca }); }
       });
-      if (!E) {
-        const es = res.filter(r => r.two).map(r => Math.abs(r.zb - r.za) / (r.ca + r.cb + 2)).sort((u, v) => u - v);
-        if (!es.length) break;
-        const md = es[Math.floor(es.length / 2)];
-        E = NICE.reduce((bst, v) => (Math.abs(Math.log(v / md)) < Math.abs(Math.log(bst / md)) ? v : bst), NICE[0]);
-      }
+      // entre dos curvas con número: la diferencia de cotas se divide en partes iguales entre las curvas que hay entre ellas
+      const two = res.filter(r => r.two);
+      if (!E && two.length) { const es = two.map(r => Math.abs(r.zb - r.za) / (r.ca + r.cb + 2)).sort((u, v) => u - v); E = es[Math.floor(es.length / 2)]; }
       let ch = 0;
-      res.filter(r => r.two).forEach(r => { const N = Math.round(Math.abs(r.zb - r.za) / E); if (r.ca + 1 < N) { lines[r.i].z = r.za + Math.sign(r.zb - r.za) * (r.ca + 1) * E; ch++; } });
-      if (!ch) res.filter(r => !r.two && r.sg).forEach(r => { lines[r.i].z = r.za + r.sg * (r.ca + 1) * E; ch++; });
+      if (pass === 0 || two.length) two.forEach(r => { lines[r.i].z = r3(r.za + (r.ca + 1) * (r.zb - r.za) / (r.ca + r.cb + 2)); ch++; });
+      // más allá de la última curva con número: la misma separación entre cotas
+      if (!ch && E) res.filter(r => !r.two && r.sg).forEach(r => { lines[r.i].z = r3(r.za + r.sg * (r.ca + 1) * E); ch++; });
       n += ch;
       if (!ch) break;
     }
-    return { n, E };
+    return { n, E: Math.round(E * 1000) / 1000 };
   }
   /** índice de cortes de las curvas cargadas (las de ejemplo o generadas no lo traen hecho) */
   function cnIndex() {
     if (!cn) return null;
     if (cn.ix === undefined) { const all = cn.lines.concat(cn.minor || []); all.forEach(l => { l.cont = true; }); cn.ix = segIndex(all); cn.ixLines = all; }
     return cn.ix;
+  }
+  const cnIndexLines = () => (cnIndex() && cn.ixLines) || [];
+  /** punto del trazado con el compás: sobre la curva de nivel más cercana al clic, donde la corta el círculo de radio a
+      desde el último vértice; si el círculo no la alcanza, el punto más cercano de esa curva y la abertura que haría falta */
+  function snapRoute(m, w, last) {
+    const L = cnIndexLines();
+    if (!L.length) return { p: w };
+    let best = null;
+    L.forEach((l, li) => { const c = closest(w, l.pts); if (!best || c.d < best.d) best = { li, d: c.d, q: c.q }; });
+    if (!best || best.d * view.k > 16) return { p: w, free: true };
+    const line = L[best.li].pts, a = aComp(m);
+    if (!last || !a) return { p: best.q, li: best.li };
+    const c0 = [last.x, last.y], X = [];
+    for (let i = 0; i + 1 < line.length; i++) {
+      const p = line[i], q = line[i + 1], dx = q[0] - p[0], dy = q[1] - p[1], fx = p[0] - c0[0], fy = p[1] - c0[1];
+      const A = dx * dx + dy * dy, B = 2 * (fx * dx + fy * dy), Cc = fx * fx + fy * fy - a * a, D = B * B - 4 * A * Cc;
+      if (A < 1e-18 || D < 0) continue;
+      [(-B - Math.sqrt(D)) / (2 * A), (-B + Math.sqrt(D)) / (2 * A)].forEach(t => { if (t >= 0 && t <= 1) X.push([p[0] + t * dx, p[1] + t * dy]); });
+    }
+    if (X.length) { const p = X.reduce((u, v) => (Math.hypot(v[0] - w[0], v[1] - w[1]) < Math.hypot(u[0] - w[0], u[1] - w[1]) ? v : u)); return { p, li: best.li, circle: true }; }
+    const near = closest(c0, line);
+    return { p: best.q, li: best.li, far: near.d > a, aNew: Math.hypot(best.q[0] - c0[0], best.q[1] - c0[1]) };
   }
   /** abertura del compás a = equidistancia / pendiente (la equidistancia escrita o, si falta, la de las curvas) */
   function aComp(m) { const eq = m.eq > 0 ? m.eq : cn && cn.eq > 0 ? cn.eq : 0; return eq > 0 && m.pc > 0 ? eq / (m.pc / 100) : null; }
@@ -308,7 +329,7 @@
     // unidades: las del archivo ($INSUNITS) o metros; si el dibujo cabe en una hoja, se pide la escala del papel
     const u = INSUNITS[d.insunits] || 1, ext = Math.max(bb.x1 - bb.x0, bb.y1 - bb.y0) * u;
     const paper = ext > 0 && ext < 1.3 && u < 1;
-    cn = { dxf: { all, u, E: 1, off: [], ins: d.insunits || 0, paper, src, labeled, nTxt: d.texts.length }, name: name || 'curvas.dxf', layers: d.layers };
+    cn = { dxf: { all, txt: d.texts.map(t => ({ x: t.x, y: t.y, t: t.t, h: t.h, layer: t.layer })), u, E: 1, off: [], ins: d.insunits || 0, paper, src, labeled, nTxt: d.texts.length }, name: name || 'curvas.dxf', layers: d.layers };
     buildCn();
     bg = null;
     const f = u;
@@ -597,9 +618,11 @@
     if (!(L > 1e-9)) return out;
     const ix = cnIndex();
     if (ix) {
-      const tol = Math.max(0.01, L * 0.01), mid = new Set();
-      crossings(ix, a, b).forEach(x => { if (x.t * L > tol && (1 - x.t) * L > tol) mid.add(x.li); });
-      out.skip = mid.size; out.k = out.skip + 1; out.bad3 = out.skip >= 3;
+      // cotas que pasa el tramo: las curvas que corta o a las que llega, sin contar la de su punto de partida
+      const tol = Math.max(0.01, L * 0.01), pass = new Set();
+      crossings(ix, a, b).forEach(x => { if (x.t * L > tol) pass.add(x.li); });
+      cnIndexLines().forEach((l, li) => { if (!pass.has(li) && polyDist(b, l.pts) <= tol && polyDist(a, l.pts) > tol) pass.add(li); });
+      out.skip = pass.size; out.k = Math.max(1, out.skip); out.bad3 = out.skip >= 2;
     }
     const ac = aComp(m);
     if (ac && ix) {
@@ -608,7 +631,7 @@
     }
     return out;
   }
-  /** revisión de curva en curva de toda una ruta: tramos que saltan tres curvas o más y que superan la abertura */
+  /** revisión de cota en cota de toda una ruta: tramos que pasan dos o más cotas y que superan la abertura */
   function steps(r, m) {
     const lv = r ? r.pts.filter(p => ok(p.x)) : [], rows = [];
     if (!cnIndex()) return { rows, n3: 0, nOver: 0, on: false };
@@ -654,11 +677,14 @@
       let thin = '', thick = '', labs = '';
       cn.lines.forEach(l => {
         const d = l.pts.map((p, i) => { const s = toS(p[0], p[1]); return `${i ? 'L' : 'M'}${f1(s[0])} ${f1(s[1])}`; }).join('');
-        const major = idx && Math.abs(l.z / idx - Math.round(l.z / idx)) < 1e-6;
-        if (major) { thick += d; const mid = l.pts[Math.floor(l.pts.length / 2)], s = toS(mid[0], mid[1]); if (s[0] > 0 && s[0] < W && s[1] > 0 && s[1] < H) labs += `<text class="vp-cnl" x="${f1(s[0])}" y="${f1(s[1])}">${trim(l.z, 2)}</text>`; }
+        // plano tal cual: con DXF solo se resaltan las curvas que traían número y solo se escriben los textos del archivo
+        const major = cn.dxf ? (cn.dxf.src === 'texto' ? !!l.lab : l.src && idx && Math.abs(l.z / idx - Math.round(l.z / idx)) < 1e-6) : idx && Math.abs(l.z / idx - Math.round(l.z / idx)) < 1e-6;
+        if (major && cn.dxf) thick += d;
+        else if (major) { thick += d; const mid = l.pts[Math.floor(l.pts.length / 2)], s = toS(mid[0], mid[1]); if (s[0] > 0 && s[0] < W && s[1] > 0 && s[1] < H) labs += `<text class="vp-cnl" x="${f1(s[0])}" y="${f1(s[1])}">${trim(l.z, 2)}</text>`; }
         else thin += d;
       });
       (cn.minor || []).forEach(l => { thin += l.pts.map((p, i) => { const s = toS(p[0], p[1]); return `${i ? 'L' : 'M'}${f1(s[0])} ${f1(s[1])}`; }).join(''); });
+      if (cn.dxf && cn.txt) cn.txt.forEach(t => { const s = toS(t.x, t.y); if (s[0] > -50 && s[0] < W + 50 && s[1] > -20 && s[1] < H + 20) labs += `<text class="vp-cnl dxf" x="${f1(s[0])}" y="${f1(s[1])}" style="font-size:${f1(Math.max(8, Math.min(14, (t.h || 0) * view.k)))}px">${esc(t.t)}</text>`; });
       const oth = (cn.other || []).map(l => l.pts.map((p, i) => { const s = toS(p[0], p[1]); return `${i ? 'L' : 'M'}${f1(s[0])} ${f1(s[1])}`; }).join('')).join('');
       g += `${oth ? `<path d="${oth}" class="vp-cn other"/>` : ''}<path d="${thin}" class="vp-cn"/><path d="${thick}" class="vp-cn major"/>${labs}`;
     }
@@ -713,24 +739,28 @@
     if (m.tool === 'route' && lastV && a) { const s = toS(lastV.x, lastV.y); g += `<circle cx="${f1(s[0])}" cy="${f1(s[1])}" r="${f1(a * view.k)}" class="vp-compass"/>`; }
     let live = '';
     if (m.tool === 'route' && lastV && hover) {
-      const s = toS(lastV.x, lastV.y), L2 = Math.hypot(hover.x - lastV.x, hover.y - lastV.y);
+      const sn = snapRoute(m, [hover.x, hover.y], lastV), ss = toS(sn.p[0], sn.p[1]), hv = { x: sn.p[0], y: sn.p[1], sx: ss[0], sy: ss[1] };
+      const s = toS(lastV.x, lastV.y), L2 = Math.hypot(hv.x - lastV.x, hv.y - lastV.y);
       const lv = R.pts.filter(p => ok(p.x)), n = lv.length, prev = n > 1 ? lv[n - 2] : null, f = m.fin || {}, emin = f.emin > 0 ? f.emin : 0;
       const Rv = (R.Rpi && R.Rpi[n - 1] > 0 ? R.Rpi[n - 1] : null) || (f.R > 0 ? f.R : null);
       const pE = paperE(m);
       let bad = false, txt = `L = ${num(L2, 1)} m${pE ? ` (${num(L2 / pE * 100, 2)} cm en el papel 1:${trim(pE, 0)})` : ''}`;
-      const nc = newSegCheck(R, [hover.x, hover.y]);
+      const nc = newSegCheck(R, [hv.x, hv.y]);
       if (nc.cross) { bad = true; txt += ` · ⛔ cruza el tramo ${esc(nc.cross.name)}: aquí no se puede poner el vértice`; }
       if (nc.level) { bad = true; txt += ` · ⛔ la curva de nivel ${trim(nc.level.z, 1)} m quedaría con ${nc.level.n} puntos (máx. 2)`; }
-      const sc = stepCheck([lastV.x, lastV.y], [hover.x, hover.y], m);
-      if (cn && cn.hasZ && sc.skip) txt += ` · salta ${sc.skip} curva${sc.skip > 1 ? 's' : ''}`;
-      if (sc.bad3) { bad = true; txt += ' · ⛔ no se pueden saltar tres curvas o más: ve de curva en curva'; }
+      const sc = stepCheck([lastV.x, lastV.y], [hv.x, hv.y], m);
+      if (sn.circle) txt += ' · sobre la curva, a la abertura del compás';
+      if (sn.far) { const aN = sn.aNew, pN = aComp(m) * m.pc / aN; if (m.aMode === 'libre') txt += ` · el compás no alcanza esta curva: nueva abertura a = ${num(aN, 2)} m${pE ? ` (${num(aN / pE * 100, 2)} cm en el papel)` : ''} → pendiente ${num(pN, 2)} %`; else { bad = true; txt += ` · ⛔ el compás (a = ${num(aComp(m), 1)} m) no alcanza esta curva: haría falta a = ${num(aN, 2)} m${pE ? ` (${num(aN / pE * 100, 2)} cm en el papel)` : ''} → pendiente ${num(pN, 2)} %`; } }
+      if (sn.free && cnIndex()) txt += ' · acerca el cursor a una curva de nivel';
+      if (cnIndex()) txt += ` · pasa ${sc.skip} cota${sc.skip === 1 ? '' : 's'}`;
+      if (sc.bad3) { bad = true; txt += ' · ⛔ pasa dos o más cotas: el trazado va de cota en cota'; }
       else if (sc.over) {
         if (m.aMode === 'libre') txt += ` · supera ${sc.k > 1 ? `${sc.k}·a = ` : 'a = '}${num(sc.amax, 1)} m: nueva abertura ${stepTxt(sc, pE)}`;
         else { bad = true; txt += ` · ⛔ supera ${sc.k > 1 ? `${sc.k}·a = ` : 'a = '}${num(sc.amax, 1)} m; haría falta ${stepTxt(sc, pE)}`; }
       }
       if (prev && L2 > 1e-6) {
         // curva que se formará en el último vértice con el tramo que se está trazando
-        const u = [lastV.x - prev.x, lastV.y - prev.y], L1 = Math.hypot(u[0], u[1]), w = [hover.x - lastV.x, hover.y - lastV.y];
+        const u = [lastV.x - prev.x, lastV.y - prev.y], L1 = Math.hypot(u[0], u[1]), w = [hv.x - lastV.x, hv.y - lastV.y];
         const D = Math.acos(Math.max(-1, Math.min(1, (u[0] * w[0] + u[1] * w[1]) / (L1 * L2 || 1)))) / V.D2R;
         txt += ` · Δ = ${V.dms(D, 0)}`;
         if (Rv) {
@@ -743,7 +773,8 @@
           if (Tv * view.k > 4) g += `<circle cx="${f1(s[0])}" cy="${f1(s[1])}" r="${f1((Tv + emin) * view.k)}" class="vp-tmin${bad ? ' bad' : ''}"/>`;
         } else txt += ' · escribe el radio R en «Ruta terminada» para ver la distancia mínima';
       }
-      g += `<line x1="${f1(s[0])}" y1="${f1(s[1])}" x2="${f1(hover.sx)}" y2="${f1(hover.sy)}" class="vp-rubber${bad ? ' bad' : ''}"/>`;
+      g += `<line x1="${f1(s[0])}" y1="${f1(s[1])}" x2="${f1(hv.sx)}" y2="${f1(hv.sy)}" class="vp-rubber${bad ? ' bad' : ''}"/>`;
+      if (!sn.free) g += `<circle cx="${f1(ss[0])}" cy="${f1(ss[1])}" r="5" class="vp-snap${bad ? ' bad' : ''}"/>`;
       live = `<div class="vp-live${bad ? ' bad' : ''}">${txt}</div>`;
     }
     if (cal && cal.length) { const s = toS(cal[0][0], cal[0][1]); g += `<circle cx="${f1(s[0])}" cy="${f1(s[1])}" r="5" class="vp-cal"/>`; }
@@ -836,16 +867,21 @@
       const w = toW(d.sx, d.sy);
       const tool = m.tool;
       if (tool === 'route') {
+        const r0 = m.routes[m.active || 0], lv0 = r0.pts.filter(p => ok(p.x)), last = lv0[lv0.length - 1];
+        // el vértice se pone sobre la curva de nivel, donde la corta el círculo del compás
+        const sn = snapRoute(m, w, last);
+        if (sn.far && m.aMode !== 'libre') { const aN = sn.aNew; ARM.app.toast(`No se puede: el compás (a = ${num(aComp(m), 2)} m) no alcanza esa curva. Haría falta a = ${num(aN, 2)} m (pendiente ${num(aComp(m) * m.pc / aN, 2)} %). Elige «Hallar otra abertura» si quieres usarla.`); return; }
+        if (sn.far) ARM.app.toast(`Nueva abertura para este tramo: a = ${num(sn.aNew, 2)} m (pendiente ${num(aComp(m) * m.pc / sn.aNew, 2)} %).`);
+        w[0] = sn.p[0]; w[1] = sn.p[1];
         // reglas del trazado: no se acepta un vértice que cruce la ruta o deje una curva de nivel con más de dos puntos
         const nc = newSegCheck(m.routes[m.active || 0], w);
         if (nc.cross) { ARM.app.toast(`No se puede: ese tramo cruzaría la ruta en el tramo ${nc.cross.name}. Una ruta no se cruza a sí misma.`); return; }
         if (nc.level) { ARM.app.toast(`No se puede: la curva de nivel ${trim(nc.level.z, 2)} m quedaría con ${nc.level.n} puntos de la ruta (máximo 2).`); return; }
-        const r0 = m.routes[m.active || 0], lv0 = r0.pts.filter(p => ok(p.x)), last = lv0[lv0.length - 1];
         if (last) {
           const sc = stepCheck([last.x, last.y], w, m), pE = paperE(m);
-          if (sc.bad3) { ARM.app.toast(`No se puede: ese tramo salta ${sc.skip} curvas de nivel. En el terreno la línea va de curva en curva; no se pueden saltar tres curvas o más.`); return; }
+          if (sc.bad3) { ARM.app.toast(`No se puede: ese tramo pasa ${sc.skip} cotas. El trazado va de cota en cota: de una curva de nivel a la siguiente.`); return; }
           if (sc.over && m.aMode !== 'libre') { ARM.app.toast(`No se puede: el tramo mide ${num(sc.L, 1)} m y supera ${sc.k > 1 ? `${sc.k}·a = ` : 'la abertura a = '}${num(sc.amax, 1)} m. Para llegar a esa curva haría falta ${stepTxt(sc, pE)}. Elige «Hallar otra abertura» si quieres usarla.`); return; }
-          if (sc.over) ARM.app.toast(`Nueva abertura para este tramo: ${stepTxt(sc, pE)} (la establecida es a = ${num(sc.a, 2)} m).`);
+          if (sc.over && !sn.far) ARM.app.toast(`Nueva abertura para este tramo: ${stepTxt(sc, pE)} (la establecida es a = ${num(sc.a, 2)} m).`);
         }
       }
       if (tool === 'route') commit(() => { const r = m.routes[m.active || 0]; const fresh = r.pts.filter(p => ok(p.x)).length === 0; if (fresh) r.pts = []; r.pts.push({ name: String.fromCharCode(65 + r.pts.length), abs: null, cota: null, x: w[0], y: w[1] }); });
@@ -1102,9 +1138,9 @@
     if (lv.length < 2) return x;
     const rows = [];
     for (let i = 0; i + 1 < lv.length; i++) rows.push({ a: lv[i], b: lv[i + 1], sc: stepCheck([lv[i].x, lv[i].y], [lv[i + 1].x, lv[i + 1].y], m) });
-    x += `<div class="tblwrap"><table class="rtbl soil-res"><tr><th>Tramo</th><th>L (m)</th>${cn && cn.hasZ ? '<th>Curvas saltadas</th>' : ''}<th>Máx. k·a (m)</th><th>Abertura usada</th><th>Pendiente</th></tr>${rows.map(({ a, b, sc }) => `<tr${sc.bad3 || sc.over ? ' class="bad"' : ''}><td><b>${esc(a.name)}–${esc(b.name)}</b></td><td>${num(sc.L, 1)}</td>${cn && cn.hasZ ? `<td>${sc.skip}${sc.bad3 ? ' ⛔' : ''}</td>` : ''}<td>${num(sc.amax, 1)}</td><td>${sc.over ? `<b>${num(sc.aNew, 2)} m</b> ⚠` : `${num(ac, 2)} m`}</td><td>${num(sc.over ? sc.pNew : m.pc, 2)} %</td></tr>`).join('')}</table></div>`;
+    x += `<div class="tblwrap"><table class="rtbl soil-res"><tr><th>Tramo</th><th>L (m)</th>${cn && cn.hasZ ? '<th>Cotas que pasa</th>' : ''}<th>Máx. k·a (m)</th><th>Abertura usada</th><th>Pendiente</th></tr>${rows.map(({ a, b, sc }) => `<tr${sc.bad3 || sc.over ? ' class="bad"' : ''}><td><b>${esc(a.name)}–${esc(b.name)}</b></td><td>${num(sc.L, 1)}</td>${cn && cn.hasZ ? `<td>${sc.skip}${sc.bad3 ? ' ⛔' : ''}</td>` : ''}<td>${num(sc.amax, 1)}</td><td>${sc.over ? `<b>${num(sc.aNew, 2)} m</b> ⚠` : `${num(ac, 2)} m`}</td><td>${num(sc.over ? sc.pNew : m.pc, 2)} %</td></tr>`).join('')}</table></div>`;
     const n3 = rows.filter(r => r.sc.bad3), nO = rows.filter(r => r.sc.over);
-    if (n3.length) x += `<p class="note warn-txt">⛔ ${n3.map(r => `${esc(r.a.name)}–${esc(r.b.name)}`).join(', ')}: salta${n3.length > 1 ? 'n' : ''} tres curvas o más. En la vida real la línea de ceros va de curva en curva: agrega vértices intermedios.</p>`;
+    if (n3.length) x += `<p class="note warn-txt">⛔ ${n3.map(r => `${esc(r.a.name)}–${esc(r.b.name)}`).join(', ')}: pasa${n3.length > 1 ? 'n' : ''} dos o más cotas. El trazado va de cota en cota (de una curva de nivel a la siguiente): agrega vértices intermedios.</p>`;
     if (nO.length) x += `<p class="rnote">⚠ ${nO.map(r => `${esc(r.a.name)}–${esc(r.b.name)}`).join(', ')}: ${nO.length > 1 ? 'superan' : 'supera'} la abertura establecida; se usa la nueva abertura indicada (pendiente menor que la de diseño).</p>`;
     return x;
   }

@@ -920,6 +920,9 @@ body.area-vias #unitSelect, body.area-vias #btnUnits, body.area-hidro #unitSelec
 .vifig .vp-cn.other { stroke: #9aa3b2; stroke-width: 0.7; opacity: 0.6; }
 .vp-lays { display: flex; flex-direction: column; gap: 2px; max-height: 180px; overflow: auto; margin-bottom: 4px; }
 .vifig .vp-cnl { font-size: 10px; fill: #a47d4f; font-family: var(--mono); paint-order: stroke; stroke: var(--canvas); stroke-width: 3px; }
+.vifig .vp-cnl.dxf { fill: #8a6a42; }
+.vifig .vp-snap { fill: #22c55e; stroke: #fff; stroke-width: 1.5; }
+.vifig .vp-snap.bad { fill: #ef4444; }
 .vifig .vp-river { fill: none; stroke: #3b82f6; stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; opacity: 0.85; }
 .vifig .vp-river.edit { stroke-dasharray: 8 4; }
 .vifig .vp-rl { font-size: 11.5px; font-style: italic; fill: #3b82f6; paint-order: stroke; stroke: var(--canvas); stroke-width: 3px; }
